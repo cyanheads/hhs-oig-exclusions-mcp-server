@@ -1,0 +1,25 @@
+{
+  "name": "hhs-oig-exclusions-mcp-server",
+  "version": "0.1.0",
+  "description": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
+  "author": {
+    "name": "Casey Hand",
+    "email": "casey@caseyjhand.com",
+    "url": "https://caseyjhand.com"
+  },
+  "homepage": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server#readme",
+  "repository": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server",
+  "license": "Apache-2.0",
+  "keywords": ["mcp", "mcp-server", "model-context-protocol"],
+  "mcpServers": "./.codex-plugin/mcp.json",
+  "interface": {
+    "displayName": "hhs-oig-exclusions-mcp-server",
+    "shortDescription": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
+    "developerName": "cyanheads",
+    "category": "Research",
+    "capabilities": ["Read"],
+    "websiteURL": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server",
+    "defaultPrompt": []
+  }
+}
