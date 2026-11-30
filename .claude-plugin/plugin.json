@@ -11,14 +11,37 @@
   "homepage": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server#readme",
   "repository": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol"],
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol"
+  ],
   "mcpServers": {
     "hhs-oig-exclusions-mcp-server": {
       "command": "npx",
-      "args": ["-y", "@cyanheads/hhs-oig-exclusions-mcp-server"],
+      "args": [
+        "-y",
+        "@cyanheads/hhs-oig-exclusions-mcp-server"
+      ],
       "env": {
-        "MCP_TRANSPORT_TYPE": "stdio"
+        "MCP_TRANSPORT_TYPE": "stdio",
+        "OIG_MIRROR_DIR": "${user_config.OIG_MIRROR_DIR}",
+        "OIG_REDACT_PII": "${user_config.OIG_REDACT_PII}"
       }
+    }
+  },
+  "userConfig": {
+    "OIG_MIRROR_DIR": {
+      "type": "string",
+      "title": "Mirror directory",
+      "description": "Directory shared by the LEIE mirror CLI and server. Leave blank to use the operating system’s user cache.",
+      "default": ""
+    },
+    "OIG_REDACT_PII": {
+      "type": "string",
+      "title": "Redact personal information",
+      "description": "Keep personal details redacted. Only the explicit value false selects the full-detail local mirror.",
+      "default": "true"
     }
   }
 }

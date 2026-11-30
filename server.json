@@ -22,6 +22,19 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "OIG_MIRROR_DIR",
+          "description": "Directory shared by the LEIE mirror CLI and server. Leave blank to use the operating system’s user cache.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "OIG_REDACT_PII",
+          "description": "Keep personal details redacted. Only the explicit value false selects the full-detail local mirror.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {
@@ -75,6 +88,19 @@
           "format": "string",
           "isRequired": false,
           "default": "info"
+        },
+        {
+          "name": "OIG_MIRROR_DIR",
+          "description": "Directory shared by the LEIE mirror CLI and server. Leave blank to use the operating system’s user cache.",
+          "format": "string",
+          "isRequired": false
+        },
+        {
+          "name": "OIG_REDACT_PII",
+          "description": "Keep personal details redacted. Only the explicit value false selects the full-detail local mirror.",
+          "format": "string",
+          "isRequired": false,
+          "default": "true"
         }
       ],
       "transport": {

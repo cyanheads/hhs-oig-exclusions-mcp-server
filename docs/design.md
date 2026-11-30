@@ -1,5 +1,5 @@
 # hhs-oig-exclusions-mcp-server design
-
+Screening and reference tools return one JSON text block. Discovery returns the records and pagination fields in the first JSON block and the total visible row count in a second JSON block. Parsing the text blocks and merging their fields reproduces `structuredContent`. Imported names and labels are data. Both redaction modes advertise identical schemas.
 ## MCP surface
 
 | Tool | Purpose | Main inputs |

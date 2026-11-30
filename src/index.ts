@@ -1,34 +1,55 @@
 #!/usr/bin/env node
 /**
- * @fileoverview hhs-oig-exclusions-mcp-server MCP server entry point.
+ * @fileoverview Serves read-only HHS OIG exclusion screening over MCP.
  * @module index
  */
+import './config/screening-privacy.js';
 
 import { createApp } from '@cyanheads/mcp-ts-core';
-import { echoPrompt } from './mcp-server/prompts/definitions/echo.prompt.js';
-import { echoResource } from './mcp-server/resources/definitions/echo.resource.js';
-import { echoAppUiResource } from './mcp-server/resources/definitions/echo-app-ui.app-resource.js';
-import { echoTool } from './mcp-server/tools/definitions/echo.tool.js';
-import { echoAppTool } from './mcp-server/tools/definitions/echo-app.app-tool.js';
+import { sanitization } from '@cyanheads/mcp-ts-core/utils';
+import { listReferenceTool } from './mcp-server/tools/definitions/list-reference.tool.js';
+import { screenIdentifierTool } from './mcp-server/tools/definitions/screen-identifier.tool.js';
+import { screenNameTool } from './mcp-server/tools/definitions/screen-name.tool.js';
+import { searchExclusionsTool } from './mcp-server/tools/definitions/search-exclusions.tool.js';
+import { scheduleRefresh } from './services/mirror/scheduled-refresh.js';
+import { closeServingMirror } from './services/mirror/serving-mirror.js';
+
+sanitization.setSensitiveFields([
+  'parties',
+  'identifiers',
+  'query',
+  'last_name',
+  'first_name',
+  'middle_name',
+  'name',
+  'birth_year',
+  'state',
+  'value',
+  'npi',
+  'upin',
+  'exclusion_id',
+  'dob',
+  'address',
+  'city',
+  'zip',
+]);
+let stopRefresh: (() => Promise<void>) | undefined;
 
 await createApp({
   name: 'hhs-oig-exclusions-mcp-server',
   title: 'hhs-oig-exclusions-mcp-server',
-  tools: [echoTool, echoAppTool],
-  resources: [echoResource, echoAppUiResource],
-  prompts: [echoPrompt],
-  // Server-level orientation forwarded to the model on every initialize: two to three
-  // cohesive sentences in one string literal, written for the calling agent (which tool
-  // opens a workflow, what chains into what). Operator configuration stays in the README.
-  // instructions: 'Resolve a name to an id with example_search, then pass that id to example_get for the full record. Results are paged; follow nextOffset until it is absent.',
-
-  // Session posture in code rather than in a Dockerfile. MCP_SESSION_MODE still
-  // wins when it is set. Add `require: 'stateful'` — `{ default: 'stateful',
-  // require: 'stateful' }` — when a tool asks the caller for input mid-handler,
-  // so a stateless deployment fails at startup instead of losing that tool.
-  // sessionMode: 'stateless',
-
-  // Release what setup() allocated: a watcher, a socket, a timer the framework
-  // cannot see. Runs after the transport stops and before the logger closes.
-  // teardown(core) { core.logger.info('bye', { requestId: 'shutdown', timestamp: new Date().toISOString() }); },
+  instructions:
+    'Screen whole names, including aliases and former names in separate entries, with oig_screen_name or screen exact identifiers with oig_screen_identifier. Review list_as_of and actions_through, and verify candidates by SSN or EIN at https://exclusions.oig.hhs.gov/ while keeping both identifiers out of tool calls. Clearance requires official verification beyond a candidate or empty result, and oig_list_reference covers verification guidance, LEIE coverage, and mirror status while oig_search_exclusions supports discovery.',
+  tools: [screenNameTool, screenIdentifierTool, searchExclusionsTool, listReferenceTool],
+  sessionMode: 'stateless',
+  async setup(core) {
+    if (core.config.mcpTransportType === 'http') stopRefresh = await scheduleRefresh();
+  },
+  async teardown() {
+    try {
+      await stopRefresh?.();
+    } finally {
+      await closeServingMirror();
+    }
+  },
 });

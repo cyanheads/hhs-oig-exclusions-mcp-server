@@ -1,9 +1,16 @@
 {
   "hhs-oig-exclusions-mcp-server": {
     "command": "npx",
-    "args": ["-y", "@cyanheads/hhs-oig-exclusions-mcp-server"],
+    "args": [
+      "-y",
+      "@cyanheads/hhs-oig-exclusions-mcp-server"
+    ],
     "env": {
       "MCP_TRANSPORT_TYPE": "stdio"
-    }
+    },
+    "env_vars": [
+      "OIG_MIRROR_DIR",
+      "OIG_REDACT_PII"
+    ]
   }
 }
