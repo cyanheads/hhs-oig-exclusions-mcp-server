@@ -12,6 +12,12 @@
 /scripts/
 /tests/
 /docs/
+/data/
+/.mirror/
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.csv
 /changelog/
 /coverage/
 /.vitest/

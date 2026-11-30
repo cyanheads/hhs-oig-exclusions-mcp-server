@@ -80,6 +80,7 @@ describe('cold and unavailable mirrors', () => {
     expect(status).not.toHaveProperty('mirror_status.active_row_count');
     for (const result of [
       await runToolContract(listReferenceTool, { topic: 'categories' }),
+      await runToolContract(listReferenceTool, { topic: 'categories', category_prefix: 'phar' }),
       await runToolContract(screenNameTool, { parties: [party] }),
       await runToolContract(screenIdentifierTool, { identifiers: [identifier] }),
       await runToolContract(searchExclusionsTool, {}),
@@ -507,7 +508,23 @@ describe('published LEIE', () => {
     expect(JSON.stringify(after)).not.toContain('synthetic failure body');
   });
 
+  it.each([{ excluded_from: '2026-02-30' }, { excluded_through: 'not-a-date' }])(
+    'explains the required calendar date for %j',
+    async (input) => {
+      const result = await runToolContract(searchExclusionsTool, input);
+      failure(result, -32602, 'invalid_arguments', /YYYY-MM-DD.*2026-02-28/);
+      expect(result.structuredContent).toMatchObject({
+        error: {
+          message: expect.not.stringContaining('must match pattern'),
+          data: { recovery: { hint: expect.not.stringContaining('must match pattern') } },
+        },
+      });
+      expect(wireText(result)).not.toContain('must match pattern');
+    },
+  );
+
   it.each([
+    [{ state: ' zz ' }, 'invalid_state', /postal abbreviation/],
     [{ category: 'absent label' }, 'unknown_category', /categories/],
     [{ exclusion_type: 'absent code' }, 'unknown_exclusion_type', /exclusion_types/],
     [
@@ -517,6 +534,69 @@ describe('published LEIE', () => {
     ],
   ] as const)('renders repository validation and recovery for %j', async (input, reason, hint) => {
     failure(await runToolContract(searchExclusionsTool, input), -32007, reason, hint);
+  });
+
+  it('accepts valid territory codes without matches and treats a blank state as omitted', async () => {
+    expect(success(await runToolContract(searchExclusionsTool, { state: ' pr ' }))).toMatchObject({
+      entities_total: 0,
+      individuals_total: 0,
+      totalCount: 0,
+      exclusions: [],
+      next_offset: null,
+    });
+    expect(success(await runToolContract(searchExclusionsTool, { state: ' \t ' }))).toMatchObject({
+      entities_total: 2,
+      individuals_total: 15,
+      totalCount: 2,
+    });
+  });
+
+  it('filters category labels by case-insensitive prefix in both source columns', async () => {
+    upstream.replace(
+      activeRows.map((row, index) =>
+        index === 4 ? { ...row, GENERAL: 'Retail Pharmacy', SPECIALTY: 'Pharmacy' } : row,
+      ),
+    );
+    await refreshMirror(config, 'refresh', new AbortController().signal);
+    expect(
+      success(
+        await runToolContract(listReferenceTool, {
+          topic: 'categories',
+          category_prefix: ' pHaR ',
+        }),
+      ),
+    ).toMatchObject({
+      ...snapshotFields,
+      categories: [{ column: 'specialty', label: 'Pharmacy', row_count: 1 }],
+    });
+    expect(
+      success(
+        await runToolContract(listReferenceTool, {
+          topic: 'categories',
+          category_prefix: 'absent',
+        }),
+      ),
+    ).toMatchObject({ categories: [] });
+    expect(
+      success(
+        await runToolContract(listReferenceTool, { topic: 'categories', category_prefix: ' \t ' }),
+      ),
+    ).toMatchObject({
+      categories: expect.arrayContaining([
+        { column: 'general', label: 'Retail Pharmacy', row_count: 1 },
+        { column: 'general', label: 'Synthetic Care', row_count: 16 },
+        { column: 'specialty', label: 'Pharmacy', row_count: 1 },
+        { column: 'specialty', label: 'Synthetic Care', row_count: 16 },
+      ]),
+    });
+    expect(
+      success(
+        await runToolContract(listReferenceTool, {
+          topic: 'mirror_status',
+          category_prefix: 'phar',
+        }),
+      ),
+    ).toMatchObject({ mirror_status: { ready: true, active_row_count: 17 } });
   });
 
   it('returns all five reference topics with published coverage and counts', async () => {

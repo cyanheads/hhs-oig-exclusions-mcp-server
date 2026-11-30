@@ -48,6 +48,7 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
   const invalidValue = 'syntheticUnknownScreeningValue';
   const validSurname = 'syntheticRuntimeFailureSurname';
   const malformedIdentifier = 'syntheticMalformedIdentifierMarker';
+  const extraRootKey = '_syntheticPrivateRootMarker';
   try {
     send({
       id: 1,
@@ -99,6 +100,17 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
     expect(await receive(5)).toMatchObject({
       result: { isError: true, structuredContent: { error: { code: -32602 } } },
     });
+    send({
+      id: 6,
+      method: 'tools/call',
+      params: {
+        name: 'oig_list_reference',
+        arguments: { topic: 'screening_guidance', [extraRootKey]: invalidValue },
+      },
+    });
+    expect(await receive(6)).toMatchObject({
+      result: { isError: true, structuredContent: { error: { code: -32602 } } },
+    });
     child.kill('SIGTERM');
     await closed;
     expect(stderr).toContain('oig_screen_name');
@@ -109,6 +121,7 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
     for (const value of [
       malformedArguments,
       invalidKey,
+      extraRootKey,
       invalidValue,
       validSurname,
       malformedIdentifier,

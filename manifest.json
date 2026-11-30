@@ -39,12 +39,14 @@
       "type": "string",
       "title": "Mirror directory",
       "description": "Directory shared by the LEIE mirror CLI and server. Leave blank to use the operating system’s user cache.",
+      "required": false,
       "default": ""
     },
     "OIG_REDACT_PII": {
       "type": "string",
       "title": "Redact personal information",
       "description": "Keep personal details redacted. Only the explicit value false selects the full-detail local mirror.",
+      "required": false,
       "default": "true"
     }
   }

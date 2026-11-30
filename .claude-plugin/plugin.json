@@ -4,18 +4,14 @@
   "version": "0.1.0",
   "description": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
   "author": {
-    "name": "Casey Hand",
+    "name": "cyanheads",
     "email": "casey@caseyjhand.com",
-    "url": "https://caseyjhand.com"
+    "url": "https://github.com/cyanheads"
   },
   "homepage": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server#readme",
   "repository": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server",
   "license": "Apache-2.0",
-  "keywords": [
-    "mcp",
-    "mcp-server",
-    "model-context-protocol"
-  ],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "cyanheads", "hhs-oig", "leie", "exclusion-screening", "healthcare-compliance", "credentialing"],
   "mcpServers": {
     "hhs-oig-exclusions-mcp-server": {
       "command": "npx",

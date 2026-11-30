@@ -85,7 +85,7 @@ export function projectActive(row: ActiveRow, piiRedacted: boolean, today: strin
 }
 
 /** Evidence from one reinstatement supplement. */
-export function projectReinstatement(row: ReinstatementRow, sourceUrl: string) {
+function projectReinstatement(row: ReinstatementRow, sourceUrl: string) {
   return {
     ...rowIdentity(row),
     reinstatement_date: row.reinstatement_date,
@@ -96,6 +96,7 @@ export function projectReinstatement(row: ReinstatementRow, sourceUrl: string) {
 
 /** Project the separate reinstatement evidence and cite each retained supplement. */
 export function projectReinstatements(snapshot: SnapshotReader, rows: readonly ReinstatementRow[]) {
+  if (rows.length === 0) return [];
   const supplementUrls = new Map(snapshot.supplements.map(({ month, url }) => [month, url]));
   return rows.map((row) => {
     const url = supplementUrls.get(row.supplement_month);

@@ -11,5 +11,18 @@
   "homepage": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server#readme",
   "repository": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol"]
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "ai-agents",
+    "ai-tools",
+    "typescript",
+    "cyanheads",
+    "hhs-oig",
+    "leie",
+    "exclusion-screening",
+    "healthcare-compliance",
+    "credentialing"
+  ]
 }

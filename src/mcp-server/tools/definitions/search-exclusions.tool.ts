@@ -6,14 +6,17 @@ import { tool, z } from '@cyanheads/mcp-ts-core';
 import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../../config/server-config.js';
 import { searchExclusions } from '../../../services/leie/search-exclusions.js';
+import { validState } from '../../../services/leie/state.js';
 import { readSnapshot } from '../../../services/mirror/serving-mirror.js';
 import { activeRecord, editionFields, formatResult, localRead } from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
 
+const dateGuidance =
+  'Supply a valid calendar date in YYYY-MM-DD format (for example, 2026-02-28) or leave it blank.';
 const optionalDate = z
   .union([
-    z.string().regex(/^\s*$/u).describe('Blank value to omit this date.'),
-    z.iso.date().describe('Calendar date in YYYY-MM-DD format.'),
+    z.string().regex(/^\s*$/u, dateGuidance).describe('Blank value to omit this date.'),
+    z.iso.date(dateGuidance).describe('Calendar date in YYYY-MM-DD format.'),
   ])
   .optional();
 
@@ -25,7 +28,12 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
   annotations: localRead,
   input: privateInput(
     {
-      state: z.string().optional().describe('Two-letter state or territory.'),
+      state: z
+        .string()
+        .optional()
+        .describe(
+          'Two-letter US postal abbreviation, including territories and military mail. Leave blank to include all states.',
+        ),
       category: z
         .string()
         .optional()
@@ -123,6 +131,12 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
       recovery: 'Restart at offset zero without a snapshot ID.',
     },
     {
+      reason: 'invalid_state',
+      code: JsonRpcErrorCode.ValidationError,
+      when: 'The state filter is not a recognized US postal abbreviation.',
+      recovery: 'Supply a valid two-letter US postal abbreviation or omit the state filter.',
+    },
+    {
       reason: 'invalid_date_range',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
@@ -138,9 +152,16 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
   },
   enrichmentTrailer: { totalCount: { render: (totalCount) => JSON.stringify({ totalCount }) } },
   async handler(input, ctx) {
+    const state = input.state?.trim().toUpperCase() || undefined;
+    if (state !== undefined && !validState(state)) {
+      throw ctx.fail(
+        'invalid_state',
+        'The state filter is not a recognized US postal abbreviation.',
+      );
+    }
     const filters = {
       ...input,
-      state: input.state?.trim() || undefined,
+      state,
       category: input.category?.trim() || undefined,
       exclusion_type: input.exclusion_type?.trim() || undefined,
       kind: input.kind || undefined,

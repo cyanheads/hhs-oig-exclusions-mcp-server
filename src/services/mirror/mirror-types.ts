@@ -44,10 +44,9 @@ export type NameRow = Pick<
   | 'kind'
   | 'last_name'
   | 'first_name'
-  | 'middle_name'
   | 'business_name'
   | 'exclusion_date'
-> & { supplement_month?: string };
+>;
 
 export interface SupplementMonth {
   digest: string;

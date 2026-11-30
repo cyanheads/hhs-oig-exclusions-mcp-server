@@ -13,7 +13,13 @@ import {
   snapshotKeys,
   supplementKeys,
 } from './mirror-schema.js';
-import type { ActiveRow, MirrorCandidate, MirrorStatus, SupplementMonth } from './mirror-types.js';
+import type {
+  ActiveRow,
+  MirrorCandidate,
+  MirrorStatus,
+  SnapshotMetadata,
+  SupplementMonth,
+} from './mirror-types.js';
 import { readStatus } from './snapshot-reader.js';
 import { type BindValue, MirrorStoreError, type Sqlite } from './sqlite.js';
 
@@ -40,11 +46,7 @@ function sameSupplement(previous: SupplementMonth | undefined, next: SupplementM
   );
 }
 
-function validateCoverage(
-  status: Pick<MirrorCandidate, 'metadata'>,
-  months: readonly SupplementMonth[],
-): void {
-  const { metadata } = status;
+function validateCoverage(metadata: SnapshotMetadata, months: readonly SupplementMonth[]): void {
   const latestMonth = metadata.actions_through.slice(0, 7);
   const uniqueMonths = new Set(months.map(({ month }) => month));
   if (
@@ -83,7 +85,7 @@ function validateRedaction(row: Omit<ActiveRow, 'row_id'>): void {
 export function publishSnapshot(db: Sqlite, candidate: MirrorCandidate, redacted: boolean): void {
   const { metadata, active, supplements } = candidate;
   const months = supplements.map(({ metadata: month }) => month);
-  validateCoverage(candidate, months);
+  validateCoverage(metadata, months);
   if (metadata.redacted !== redacted) throw invalid();
 
   db.transaction('write', () => {
@@ -170,7 +172,7 @@ export function publishSnapshot(db: Sqlite, candidate: MirrorCandidate, redacted
 export function verifySnapshot(db: Sqlite, status: MirrorStatus, redacted: boolean): void {
   const { metadata, supplements } = status;
   if (!metadata) return;
-  validateCoverage({ metadata }, supplements);
+  validateCoverage(metadata, supplements);
   if (
     metadata.redacted !== redacted ||
     db.statement<{ quick_check: string }>('PRAGMA quick_check').get()?.quick_check !== 'ok' ||

@@ -146,6 +146,7 @@ COPY --from=build /usr/src/app/skills ./skills
 # The operator initializes the mirror through the compiled CLI in dist/cli/.
 ENV OIG_MIRROR_DIR=/usr/src/app/.mirror
 RUN mkdir -p /var/log/hhs-oig-exclusions-mcp-server /usr/src/app/.mirror \
+  && chmod 0700 /usr/src/app/.mirror \
   && chown bun:bun /var/log/hhs-oig-exclusions-mcp-server /usr/src/app/.mirror
 
 # Switch to the non-root user

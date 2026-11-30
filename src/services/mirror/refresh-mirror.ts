@@ -2,25 +2,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { ServerConfig } from '../../config/server-config.js';
 import { parseLeieCsv } from './leie-csv.js';
-import {
-  activeUrl,
-  fetchCsv,
-  fetchManifest,
-  type Validators,
-  validatorDate,
-} from './leie-source.js';
+import { activeUrl, createLeieSource, type Validators, validatorDate } from './leie-source.js';
 import { acquireRefreshLock, openMirrorStore } from './mirror-store.js';
 import type {
   ActiveRow,
   MirrorCandidate,
   MirrorStatus,
-  ReinstatementRow,
   SourceRows,
   SupplementMonth,
 } from './mirror-types.js';
 import { RefreshError } from './refresh-error.js';
 
 type Supplement = MirrorCandidate['supplements'][number];
+type LeieSource = ReturnType<typeof createLeieSource>;
 type ActiveEdition = {
   validators: Validators & { last_modified: string };
   digest: string;
@@ -33,11 +27,12 @@ async function collectActive(
   previous: MirrorStatus['metadata'],
   redactPii: boolean,
   signal: AbortSignal,
+  source: LeieSource,
 ): Promise<ActiveEdition> {
   const reusable = previous
     ? { etag: previous.active_etag, last_modified: previous.active_last_modified }
     : undefined;
-  const response = await fetchCsv(activeUrl, signal, reusable);
+  const response = await source.fetchCsv(activeUrl, reusable);
   if (response.kind === 'unchanged') {
     if (!reusable || !previous) throw new RefreshError('invalid_validator');
     return {
@@ -71,14 +66,14 @@ async function collectSupplement(
   previous: SupplementMonth | undefined,
   redactPii: boolean,
   signal: AbortSignal,
+  source: LeieSource,
 ): Promise<Supplement> {
-  const response = await fetchCsv(link.url, signal, previous);
+  const response = await source.fetchCsv(link.url, previous);
   if (response.kind === 'unchanged') {
     if (!previous) throw new RefreshError('invalid_validator');
     return { metadata: previous, source: { kind: 'reuse' } };
   }
   const parsed = await parseLeieCsv(response.body, { redactPii, signal, month: link.month });
-  const source: SourceRows<ReinstatementRow> = { kind: 'replace', rows: parsed.rows };
   return {
     metadata: {
       ...link,
@@ -87,7 +82,7 @@ async function collectSupplement(
       raw_count: parsed.rawCount,
       row_count: parsed.rows.length,
     },
-    source,
+    source: { kind: 'replace', rows: parsed.rows },
   };
 }
 
@@ -95,11 +90,12 @@ async function buildCandidate(
   current: MirrorStatus,
   redactPii: boolean,
   signal: AbortSignal,
+  source: LeieSource,
 ): Promise<MirrorCandidate> {
   const previous = current.metadata;
   if (previous && previous.redacted !== redactPii) throw new RefreshError('store_failure');
-  const manifest = await fetchManifest(signal);
-  const active = await collectActive(previous, redactPii, signal);
+  const manifest = await source.fetchManifest();
+  const active = await collectActive(previous, redactPii, signal, source);
   const listAsOf = validatorDate(active.validators.last_modified);
   if (listAsOf !== manifest.releaseDate) throw new RefreshError('edition_changed');
 
@@ -108,7 +104,9 @@ async function buildCandidate(
   for (let start = 0; start < manifest.months.length; start += 4) {
     const batch = manifest.months.slice(start, start + 4);
     const results = await Promise.allSettled(
-      batch.map((link) => collectSupplement(link, previousMonths.get(link.url), redactPii, signal)),
+      batch.map((link) =>
+        collectSupplement(link, previousMonths.get(link.url), redactPii, signal, source),
+      ),
     );
     for (const result of results) {
       if (result.status === 'rejected') throw result.reason;
@@ -116,11 +114,11 @@ async function buildCandidate(
     }
   }
 
-  const confirmation = await fetchManifest(signal);
+  const confirmation = await source.fetchManifest();
   if (JSON.stringify(confirmation) !== JSON.stringify(manifest)) {
     throw new RefreshError('edition_changed');
   }
-  const revalidated = await fetchCsv(activeUrl, signal, active.validators);
+  const revalidated = await source.fetchCsv(activeUrl, active.validators);
   if (
     revalidated.kind === 'body' &&
     (createHash('sha256').update(revalidated.body).digest('hex') !== active.digest ||
@@ -165,10 +163,11 @@ export async function refreshMirror(
   config: ServerConfig,
   operation: 'init' | 'refresh',
   callerSignal: AbortSignal,
+  byteLimits?: Parameters<typeof createLeieSource>[1],
 ): Promise<MirrorStatus> {
   const deadline = AbortSignal.timeout(120_000);
   const signal = AbortSignal.any([callerSignal, deadline]);
-  const lock = await acquireRefreshLock(config.mirrorDir);
+  const lock = await acquireRefreshLock(config.mirrorDir, config.redactPii);
   if (!lock) throw new RefreshError('mirror_busy');
   try {
     const store = await openMirrorStore(config);
@@ -177,10 +176,11 @@ export async function refreshMirror(
       if (operation === 'init' && current.ready) throw new RefreshError('already_initialized');
       if (operation === 'refresh' && !current.ready) throw new RefreshError('mirror_uninitialized');
       const attemptedAt = new Date().toISOString();
+      const source = createLeieSource(signal, byteLimits);
       try {
         for (let attempt = 0; ; attempt++) {
           try {
-            const candidate = await buildCandidate(current, config.redactPii, signal);
+            const candidate = await buildCandidate(current, config.redactPii, signal, source);
             signal.throwIfAborted();
             store.publish(candidate);
             break;

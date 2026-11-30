@@ -33,7 +33,18 @@ export const listReferenceTool = tool('oig_list_reference', {
   description:
     'Read LEIE exclusion codes, provider categories, reinstatement and waiver guidance, screening instructions, or local mirror status. Check mirror_status for readiness and publication dates.',
   annotations: localRead,
-  input: privateInput({ topic }, 'Supply one supported reference topic.'),
+  input: privateInput(
+    {
+      topic,
+      category_prefix: z
+        .string()
+        .optional()
+        .describe(
+          'For categories, return labels starting with this prefix regardless of case. Omit it or leave it blank for all labels. Other topics ignore it.',
+        ),
+    },
+    'Supply one supported reference topic and optionally a category prefix.',
+  ),
   output: z.object({
     ...editionFields,
     list_as_of: editionFields.list_as_of
@@ -135,12 +146,12 @@ export const listReferenceTool = tool('oig_list_reference', {
       recovery: 'Retry later and contact the operator if the mirror remains unavailable.',
     },
   ],
-  async handler({ topic }) {
+  async handler(input) {
     const store = await servingMirror();
     const redacted = getServerConfig().redactPii;
     return (
-      store.withSnapshot((snapshot) => listReference(topic, snapshot, redacted)) ??
-      listReference(topic, undefined, redacted, new Date(), store.getStatus().refreshStatus)
+      store.withSnapshot((snapshot) => listReference(input, snapshot, redacted)) ??
+      listReference(input, undefined, redacted, new Date(), store.getStatus().refreshStatus)
     );
   },
   format: formatResult,

@@ -12,33 +12,12 @@ import { publishSnapshot, verifySnapshot } from './publish-snapshot.js';
 import { makeSnapshotReader, readStatus } from './snapshot-reader.js';
 import { acquireSqliteLock, MirrorStoreError, openSqlite, unavailable } from './sqlite.js';
 
-export type {
-  ActiveRow,
-  CategoryCount,
-  Dataset,
-  DiscoveryFilters,
-  DiscoveryPage,
-  DiscoveryRows,
-  IdentifierType,
-  MirrorCandidate,
-  MirrorStatus,
-  MirrorStore,
-  NameRow,
-  RefreshCheck,
-  RefreshStatus,
-  ReinstatementRow,
-  SnapshotMetadata,
-  SnapshotReader,
-  SourceRows,
-  SubjectKind,
-  SupplementMonth,
-} from './mirror-types.js';
-
-export { MirrorStoreError } from './sqlite.js';
-
 /** Use one directory-wide writer lock across both redaction modes. Close it in finally. */
-export function acquireRefreshLock(mirrorDir: string): Promise<{ close(): void } | undefined> {
-  return acquireSqliteLock(join(mirrorDir, 'refresh-lock.sqlite'));
+export function acquireRefreshLock(
+  mirrorDir: string,
+  redactPii = true,
+): Promise<{ close(): void } | undefined> {
+  return acquireSqliteLock(join(mirrorDir, 'refresh-lock.sqlite'), !redactPii);
 }
 
 function invalidRead(): MirrorStoreError {
@@ -51,7 +30,10 @@ function invalidRead(): MirrorStoreError {
 /** Open the selected persistent redaction mode, including on first boot. */
 export async function openMirrorStore(config: ServerConfig): Promise<MirrorStore> {
   const { mirrorDir, redactPii } = config;
-  const db = await openSqlite(join(mirrorDir, redactPii ? 'redacted.sqlite' : 'full.sqlite'));
+  const db = await openSqlite(
+    join(mirrorDir, redactPii ? 'redacted.sqlite' : 'full.sqlite'),
+    !redactPii,
+  );
   try {
     ensureSchema(db);
   } catch {

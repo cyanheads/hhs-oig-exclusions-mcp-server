@@ -11,22 +11,11 @@
 
 ---
 
-## What's Next?
+## LEIE mirror
 
-When the user asks what's next or needs direction, suggest options based on the current project state. Common next steps:
-
-1. **Re-run the `setup` skill** — ensures CLAUDE.md, skills, structure, and metadata are populated and up to date with the current codebase
-2. **Run the `design-mcp-server` skill** — if the tool/resource surface hasn't been mapped yet, work through domain design
-3. **Add tools/resources/prompts** — scaffold new definitions using the `add-tool`, `add-app-tool`, `add-resource`, `add-prompt` skills
-4. **Add services** — scaffold domain service integrations using the `add-service` skill
-5. **Add tests** — scaffold tests for existing definitions using the `add-test` skill
-6. **Field-test definitions** — exercise tools/resources/prompts with real inputs using the `field-test` skill, get a report of issues and pain points
-7. **Run `devcheck`** — lint, format, typecheck, and security audit
-8. **Run the `security-pass` skill** — audit handlers for MCP-specific security gaps: output injection, scope blast radius, input sinks, tenant isolation
-9. **Run the `polish-docs-meta` skill** — finalize README, CHANGELOG, metadata, and agent protocol for shipping
-10. **Run the `maintenance` skill** — investigate changelogs, adopt upstream changes, and sync skills after `bun update --latest`
-
-Tailor suggestions to what's actually missing or stale — don't recite the full list every time.
+- `src/cli/mirror.ts` owns `init`, `refresh`, and `verify`. Use the same `OIG_MIRROR_DIR` and `OIG_REDACT_PII` for the operator CLI and the serving process.
+- Stdio serves completed snapshots. HTTP schedules refreshes once the mirror is ready. Run the first import separately for either transport.
+- Tool calls query local snapshots. Keep SSNs and EINs out of tool inputs and direct candidate verification to the official OIG Online Searchable Database.
 
 ---
 
@@ -246,20 +235,18 @@ See framework CLAUDE.md and the `api-errors` skill for the full auto-classificat
 
 ```text
 src/
-  index.ts                              # createApp() entry point
+  index.ts                              # createApp() and HTTP refresh lifecycle
+  cli/
+    mirror.ts                           # Operator init, refresh, and verify
   config/
-    server-config.ts                    # Server-specific env vars (Zod schema)
+    server-config.ts                    # Shared mirror path and redaction mode
+    screening-privacy.ts                # Screening payload logging policy
   services/
-    [domain]/
-      [domain]-service.ts               # Domain service (init/accessor pattern)
-      types.ts                          # Domain types
+    leie/                               # Screening, discovery, and reference data
+    mirror/                             # OIG ingestion and SQLite snapshots
   mcp-server/
-    tools/definitions/
-      [tool-name].tool.ts               # Tool definitions
-    resources/definitions/
-      [resource-name].resource.ts       # Resource definitions
-    prompts/definitions/
-      [prompt-name].prompt.ts           # Prompt definitions
+    tools/definitions/                  # Four read-only tools
+tests/                                  # Screening, mirror, and transport tests
 ```
 
 ---
@@ -356,6 +343,7 @@ When you complete a skill's checklist, check the boxes and add a completion time
 | `bun run test` | Run tests (Vitest — use `bun run test`, not `bun test`) |
 | `bun run start:stdio` | Production mode (stdio) |
 | `bun run start:http` | Production mode (HTTP) |
+| `bun run dist/cli/mirror.js <init\|refresh\|verify>` | Operate the built LEIE mirror CLI |
 | `bun run changelog:build` | Regenerate `CHANGELOG.md` from `changelog/*.md` |
 | `bun run changelog:check` | Verify `CHANGELOG.md` is in sync (used by devcheck) |
 | `bun run bundle` | Build, pack, and clean a `.mcpb` for one-click Claude Desktop install |

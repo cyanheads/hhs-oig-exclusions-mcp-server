@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** @fileoverview Operator entry point for initializing, refreshing, and verifying the LEIE mirror. */
+import { McpError } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../config/server-config.js';
 import { openMirrorStore } from '../services/mirror/mirror-store.js';
 import type { MirrorStatus } from '../services/mirror/mirror-types.js';
@@ -57,7 +58,14 @@ async function main(args: string[]): Promise<void> {
 try {
   await main(process.argv.slice(2));
 } catch (error) {
-  const failure = error instanceof RefreshError ? error : new RefreshError('store_failure');
+  const failure =
+    error instanceof RefreshError
+      ? error
+      : new RefreshError(
+          error instanceof McpError && error.data?.reason === 'unsafe_mirror_permissions'
+            ? 'unsafe_mirror_permissions'
+            : 'store_failure',
+        );
   process.stderr.write(`${failure.reason}: ${failure.message}\n`);
   process.exitCode = 1;
 }

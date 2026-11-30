@@ -190,6 +190,7 @@ docs/idea.md
 data/
 .mirror/
 *.sqlite-*
+*.csv
 
 # =============================================================================
 # APPLICATION SPECIFIC

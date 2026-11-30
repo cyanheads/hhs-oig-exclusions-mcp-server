@@ -1,5 +1,5 @@
 blank_issues_enabled: true
 contact_links:
   - name: Report a security vulnerability
-    url: https://github.com/cyanheads/hhs-oig-exclusions-mcp-server/security/policy
+    url: https://github.com/cyanheads/hhs-oig-exclusions-mcp-server/security/advisories/new
     about: How to report vulnerabilities privately

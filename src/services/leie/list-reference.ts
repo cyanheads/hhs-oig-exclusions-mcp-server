@@ -4,6 +4,7 @@
  */
 
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
+import { normalizeDiscovery } from '../mirror/mirror-schema.js';
 import type { RefreshStatus, SnapshotReader } from '../mirror/mirror-types.js';
 import {
   activeUrl,
@@ -56,7 +57,7 @@ function refreshDetails(status?: RefreshStatus) {
 
 /** Return the selected reference topic, attaching only committed coverage metadata. */
 export function listReference(
-  topic: ReferenceTopic,
+  { topic, category_prefix }: { topic: ReferenceTopic; category_prefix?: string | undefined },
   snapshot: SnapshotReader | undefined,
   piiRedacted: boolean,
   now = new Date(),
@@ -72,22 +73,23 @@ export function listReference(
         topic,
         exclusion_types: authorityCatalog(snapshot?.exclusionTypes() ?? []),
       };
-    case 'categories':
+    case 'categories': {
       if (!snapshot) {
         throw serviceUnavailable(
           'The first LEIE import is incomplete. Check oig_list_reference with topic mirror_status and retry after initialization.',
           { reason: 'mirror_not_ready' },
         );
       }
+      const prefix = normalizeDiscovery(category_prefix ?? '');
+      const categories = snapshot.categories();
       return {
-        ...snapshotResponse(snapshot, piiRedacted, now),
+        ...metadata,
         topic,
-        categories: snapshot.categories().map(({ column, label, row_count }) => ({
-          column,
-          label,
-          row_count,
-        })),
+        categories: prefix
+          ? categories.filter(({ label }) => normalizeDiscovery(label).startsWith(prefix))
+          : categories,
       };
+    }
     case 'reinstatement_and_waiver':
       return {
         ...metadata,

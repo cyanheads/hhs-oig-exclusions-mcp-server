@@ -4,7 +4,8 @@
  */
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../config/server-config.js';
-import { type MirrorStore, openMirrorStore, type SnapshotReader } from './mirror-store.js';
+import { openMirrorStore } from './mirror-store.js';
+import type { MirrorStore, SnapshotReader } from './mirror-types.js';
 
 let opening: Promise<MirrorStore> | undefined;
 

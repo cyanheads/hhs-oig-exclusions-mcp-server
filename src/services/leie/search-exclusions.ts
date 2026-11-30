@@ -41,7 +41,7 @@ export function searchExclusions(
   }
 
   const filters: DiscoveryFilters = {
-    state: input.state?.trim().toUpperCase(),
+    state: input.state,
     category: input.category === undefined ? undefined : normalizeDiscovery(input.category),
     exclusion_type:
       input.exclusion_type === undefined ? undefined : normalizeDiscovery(input.exclusion_type),

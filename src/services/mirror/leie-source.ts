@@ -30,6 +30,16 @@ export interface Validators {
 
 type Download = { kind: 'unchanged' } | { kind: 'body'; body: Uint8Array; validators: Validators };
 
+// The active file is roughly 11–16 MB and supplements are usually tens of KB.
+// Allow for growth, repeated edition reads and retries within a single refresh.
+const MiB = 1024 * 1024;
+const limits = {
+  manifestBytes: 2 * MiB,
+  activeBytes: 32 * MiB,
+  supplementBytes: 2 * MiB,
+  generationBytes: 128 * MiB,
+};
+
 function visibleText(html: string): string {
   return html
     .replace(/<[^>]+>/g, '')
@@ -150,6 +160,7 @@ function retryDelay(value: string | null, attempt: number): number {
 async function download(
   url: string,
   signal: AbortSignal,
+  readBody: (body: ReadableStream<Uint8Array> | null) => Promise<Uint8Array>,
   previous?: Validators,
 ): Promise<Download> {
   const headers = new Headers({ 'Cache-Control': 'no-cache' });
@@ -177,7 +188,7 @@ async function download(
       }
       if (response.status === 200) {
         const validators = responseValidators(response.headers);
-        return { kind: 'body', body: new Uint8Array(await response.arrayBuffer()), validators };
+        return { kind: 'body', body: await readBody(response.body), validators };
       }
       retryAfter = response.headers.get('retry-after');
       await response.body?.cancel();
@@ -195,22 +206,73 @@ async function download(
   throw new RefreshError('upstream_unavailable');
 }
 
-/** Re-read the page unconditionally so the final stability check uses current metadata. */
-export async function fetchManifest(signal: AbortSignal): Promise<Manifest> {
-  const response = await download(origin + pagePath, signal);
-  if (response.kind !== 'body') throw new RefreshError('invalid_manifest');
-  return parseManifest(new TextDecoder().decode(response.body));
-}
+/** Share a decoded-byte budget across the requests and retries of one refresh. */
+export function createLeieSource(callerSignal: AbortSignal, byteLimits = limits) {
+  const controller = new AbortController();
+  const signal = AbortSignal.any([callerSignal, controller.signal]);
+  let remaining = byteLimits.generationBytes;
 
-/** Fetch only the active CSV or an exact HHS OIG reinstatement download. */
-export function fetchCsv(
-  url: string,
-  signal: AbortSignal,
-  previous?: Validators,
-): Promise<Download> {
-  const path = exactDownloadHref(url);
-  if (origin + path !== url || (path !== activePath && !supplementMonth(path))) {
-    throw new RefreshError('invalid_manifest');
+  function boundedDownload(url: string, maxBytes: number, previous?: Validators) {
+    return download(
+      url,
+      signal,
+      async (body) => {
+        if (!body) return new Uint8Array();
+        const reader = body.getReader();
+        let bytes = new Uint8Array();
+        let size = 0;
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            signal.throwIfAborted();
+            if (done) return bytes.subarray(0, size);
+            if (value.byteLength > maxBytes - size || value.byteLength > remaining) {
+              const failure = new RefreshError('source_size_exceeded');
+              const cancelled = reader.cancel(failure);
+              controller.abort(failure);
+              try {
+                await cancelled;
+              } catch {
+                // The aborted transport may reject cancellation. Preserve the size-limit error.
+              }
+              throw failure;
+            }
+            remaining -= value.byteLength;
+            const nextSize = size + value.byteLength;
+            if (nextSize > bytes.byteLength) {
+              const grown = new Uint8Array(
+                Math.min(maxBytes, Math.max(nextSize, bytes.byteLength * 2)),
+              );
+              grown.set(bytes);
+              bytes = grown;
+            }
+            bytes.set(value, size);
+            size = nextSize;
+          }
+        } finally {
+          reader.releaseLock();
+        }
+      },
+      previous,
+    );
   }
-  return download(url, signal, previous);
+
+  return {
+    async fetchManifest(): Promise<Manifest> {
+      const response = await boundedDownload(origin + pagePath, byteLimits.manifestBytes);
+      if (response.kind !== 'body') throw new RefreshError('invalid_manifest');
+      return parseManifest(new TextDecoder().decode(response.body));
+    },
+    fetchCsv(url: string, previous?: Validators): Promise<Download> {
+      const path = exactDownloadHref(url);
+      if (origin + path !== url || (path !== activePath && !supplementMonth(path))) {
+        throw new RefreshError('invalid_manifest');
+      }
+      return boundedDownload(
+        url,
+        path === activePath ? byteLimits.activeBytes : byteLimits.supplementBytes,
+        previous,
+      );
+    },
+  };
 }

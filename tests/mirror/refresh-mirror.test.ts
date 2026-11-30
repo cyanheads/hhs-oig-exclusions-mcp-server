@@ -1,15 +1,18 @@
 /** @fileoverview Mirror refresh against synthetic HTTP and a real temporary SQLite store. */
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { chmod, mkdtemp, open, readdir, readFile, rename, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-reference.tool.js';
 import { projectActive } from '../../src/services/leie/response.js';
 import { parseLeieCsv } from '../../src/services/mirror/leie-csv.js';
 import { openMirrorStore } from '../../src/services/mirror/mirror-store.js';
 import { refreshMirror } from '../../src/services/mirror/refresh-mirror.js';
+import { closeServingMirror } from '../../src/services/mirror/serving-mirror.js';
 import { openSqlite } from '../../src/services/mirror/sqlite.js';
 import { activeUrl, address, csv, npi, person } from '../helpers/synthetic-leie.js';
 
@@ -75,11 +78,172 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  await closeServingMirror();
+  vi.unstubAllEnvs();
   vi.unstubAllGlobals();
   await rm(mirrorDir, { recursive: true, force: true });
 });
 
 describe('LEIE generation refresh', () => {
+  it.each(['manifest', 'active', 'supplement', 'generation'] as const)(
+    'cancels an oversized decoded stream and retains the snapshot at the %s limit',
+    async (limit) => {
+      const feed = syntheticFeed();
+      const original = await update('init');
+      const cancel = vi.fn();
+      let chunks = 0;
+      const oversizedUrl =
+        limit === 'manifest' ? manifestUrl : limit === 'active' ? activeUrl : novemberUrl;
+      feed.requests.mockImplementation(async (input, init) =>
+        input === oversizedUrl
+          ? new Response(
+              new ReadableStream<Uint8Array>({
+                pull(controller) {
+                  controller.enqueue(new Uint8Array(3));
+                  if (++chunks === 8) controller.close();
+                },
+                cancel,
+              }),
+              { headers: { 'content-length': '3', 'content-encoding': 'gzip' } },
+            )
+          : feed.respond(input, init),
+      );
+      const manifestBytes = (await feed.respond(manifestUrl, { redirect: 'manual' }).arrayBuffer())
+        .byteLength;
+      await expect(
+        refreshMirror(config(), 'refresh', signal, {
+          manifestBytes: limit === 'manifest' ? 3 : manifestBytes,
+          activeBytes: limit === 'active' ? 3 : 1,
+          supplementBytes: limit === 'supplement' ? 3 : 24,
+          generationBytes: manifestBytes + (limit === 'generation' ? 3 : 24),
+        }),
+      ).rejects.toMatchObject({ reason: 'source_size_exceeded' });
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(chunks).toBeLessThan(8);
+      const store = await openMirrorStore(config());
+      try {
+        expect(store.verify()).toMatchObject({
+          metadata: original.metadata,
+          supplements: original.supplements,
+          refreshStatus: { last_outcome: 'failed', last_failure_reason: 'source_size_exceeded' },
+        });
+      } finally {
+        store.close();
+      }
+      vi.stubEnv('OIG_MIRROR_DIR', mirrorDir);
+      vi.stubEnv('OIG_REDACT_PII', 'true');
+      const status = await runToolContract(listReferenceTool, { topic: 'mirror_status' });
+      expect(status.structuredContent).toMatchObject({
+        snapshot_id: original.metadata?.snapshot_id,
+        mirror_status: { ready: true, last_failure_reason: 'source_size_exceeded' },
+      });
+      const [block] = status.content;
+      if (block?.type !== 'text') throw new Error('Expected a mirror status text block');
+      expect(JSON.parse(block.text)).toEqual(status.structuredContent);
+    },
+  );
+
+  it('accepts decoded bodies that exactly meet both byte limits', async () => {
+    const feed = syntheticFeed();
+    const manifestBytes = (await feed.respond(manifestUrl, { redirect: 'manual' }).arrayBuffer())
+      .byteLength;
+    await update('init');
+    await expect(
+      refreshMirror(config(), 'refresh', signal, {
+        manifestBytes,
+        activeBytes: 1,
+        supplementBytes: 1,
+        generationBytes: manifestBytes * 2,
+      }),
+    ).resolves.toMatchObject({ ready: true, refreshStatus: { last_outcome: 'success' } });
+  });
+
+  it.each([
+    'database permissions',
+    'directory permissions',
+    'WAL permissions',
+    'SHM permissions',
+    'symlink',
+  ] as const)('rejects unsafe full-detail %s before reading SQLite on POSIX', async (target) => {
+    if (process.platform === 'win32') return;
+    syntheticFeed();
+    const initial = await update('init', false);
+    const dbPath = join(mirrorDir, 'full.sqlite');
+    if (target === 'database permissions') await chmod(dbPath, 0o644);
+    if (target === 'directory permissions') await chmod(mirrorDir, 0o755);
+    const sidecar =
+      target === 'WAL permissions'
+        ? `${dbPath}-wal`
+        : target === 'SHM permissions'
+          ? `${dbPath}-shm`
+          : undefined;
+    if (sidecar) {
+      await (await open(sidecar, 'a', 0o600)).close();
+      await chmod(sidecar, 0o644);
+    }
+    if (target === 'symlink') {
+      await rename(dbPath, `${dbPath}.backup`);
+      await symlink(`${dbPath}.backup`, dbPath);
+    }
+    const opened = openMirrorStore(config(false)).then((store) => {
+      store.close();
+    });
+    await expect(opened).rejects.toMatchObject({
+      data: {
+        reason: 'unsafe_mirror_permissions',
+        recovery: { hint: expect.stringContaining('0700') },
+      },
+    });
+    const entry = fileURLToPath(new URL('../../src/cli/mirror.ts', import.meta.url));
+    const verified = spawnSync('bun', [entry, 'verify'], {
+      env: { ...process.env, OIG_MIRROR_DIR: mirrorDir, OIG_REDACT_PII: 'false' },
+      encoding: 'utf8',
+      timeout: 3000,
+    });
+    expect(verified).toMatchObject({
+      status: 1,
+      stdout: '',
+      stderr: expect.stringMatching(/^unsafe_mirror_permissions:.*0600/),
+    });
+    expect(verified.stderr).not.toContain(mirrorDir);
+    expect(verified.stderr).not.toContain(address);
+    if (target === 'database permissions') {
+      vi.stubEnv('OIG_MIRROR_DIR', mirrorDir);
+      vi.stubEnv('OIG_REDACT_PII', 'false');
+      const status = await runToolContract(listReferenceTool, { topic: 'mirror_status' });
+      expect(status).toMatchObject({
+        isError: true,
+        structuredContent: {
+          error: {
+            data: {
+              reason: 'unsafe_mirror_permissions',
+              recovery: { hint: expect.stringContaining('0600') },
+            },
+          },
+        },
+      });
+      const [block] = status.content;
+      if (block?.type !== 'text') throw new Error('Expected a mirror permissions text block');
+      expect(block.text).toContain('unsafe_mirror_permissions');
+      expect(block.text).toContain('0600');
+      expect(block.text).not.toContain(mirrorDir);
+      expect(block.text).not.toContain(address);
+    }
+    if (target === 'symlink') {
+      await rm(dbPath);
+      await rename(`${dbPath}.backup`, dbPath);
+    }
+    await chmod(mirrorDir, 0o700);
+    await chmod(dbPath, 0o600);
+    if (sidecar) await chmod(sidecar, 0o600);
+    const repaired = await openMirrorStore(config(false));
+    try {
+      expect(repaired.verify().metadata).toEqual(initial.metadata);
+    } finally {
+      repaired.close();
+    }
+  });
+
   it('keeps cold, failed and successful states distinct and checks preconditions before I/O', async () => {
     const feed = syntheticFeed();
     const store = await openMirrorStore(config());

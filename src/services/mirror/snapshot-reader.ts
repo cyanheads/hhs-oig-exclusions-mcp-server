@@ -10,6 +10,8 @@ import {
   normalizeDiscovery,
   REINSTATEMENT_ORDER,
   reinstatementKeys,
+  snapshotKeys,
+  supplementKeys,
 } from './mirror-schema.js';
 import type {
   ActiveRow,
@@ -31,15 +33,13 @@ import { type BindValue, MirrorStoreError, type Sqlite } from './sqlite.js';
 
 const activeColumns = activeKeys.join(', ');
 const reinstatementColumns = reinstatementKeys.join(', ');
-const names =
-  'row_id, source_order, kind, last_name, first_name, middle_name, business_name, exclusion_date';
+const names = 'row_id, source_order, kind, last_name, first_name, business_name, exclusion_date';
 
 /** Read coverage and latest independent check diagnostics from the surrounding transaction. */
 export function readStatus(db: Sqlite): MirrorStatus {
   const raw = db
     .statement<Omit<SnapshotMetadata, 'redacted'> & { redacted: 0 | 1 }>(`
-    SELECT snapshot_id, list_as_of, actions_through, redacted, active_last_modified,
-        active_digest, active_raw_count, active_row_count, reinstatement_row_count, active_etag
+    SELECT ${snapshotKeys.join(', ')}
     FROM snapshot WHERE id = 1
   `)
     .get();
@@ -56,7 +56,9 @@ export function readStatus(db: Sqlite): MirrorStatus {
   };
   if (!raw) return { ready: false, supplements: [], refreshStatus };
   const supplements = db
-    .statement<SupplementMonth>('SELECT * FROM supplement_months ORDER BY month')
+    .statement<SupplementMonth>(
+      `SELECT ${supplementKeys.join(', ')} FROM supplement_months ORDER BY month`,
+    )
     .all();
   return {
     ready: true,
@@ -143,13 +145,8 @@ export function makeSnapshotReader(
       refreshStatus,
       nameRows(dataset: Dataset): Iterable<NameRow> {
         guard();
-        return dataset === 'active'
-          ? db.statement<NameRow>(`SELECT ${names} FROM active ORDER BY row_id`).all()
-          : db
-              .statement<NameRow>(
-                `SELECT ${names}, supplement_month FROM reinstatements ORDER BY row_id`,
-              )
-              .all();
+        const table = dataset === 'active' ? 'active' : 'reinstatements';
+        return db.statement<NameRow>(`SELECT ${names} FROM ${table} ORDER BY row_id`).all();
       },
       activeByRowIds(rowIds: readonly number[]): ActiveRow[] {
         guard();
