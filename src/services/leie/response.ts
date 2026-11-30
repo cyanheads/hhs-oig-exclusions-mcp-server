@@ -3,7 +3,13 @@
  * @module services/leie/response
  */
 
-import type { ActiveRow, ReinstatementRow, SnapshotReader } from '../mirror/mirror-types.js';
+import type {
+  ActiveRow,
+  RefreshStatus,
+  ReinstatementRow,
+  SnapshotMetadata,
+  SnapshotReader,
+} from '../mirror/mirror-types.js';
 import {
   downloadsUrl,
   exclusionType,
@@ -18,8 +24,20 @@ export function calendarDate(now: Date): string {
   return now.toISOString().slice(0, 10);
 }
 
-/** Version and freshness read from the same transaction as the result rows. */
-export function snapshotResponse(snapshot: SnapshotReader, piiRedacted: boolean, now: Date) {
+/**
+ * Version and freshness read from the same transaction as the result rows. From the 16th, a
+ * snapshot not published that month is overdue: OIG's Exclusions FAQs say the LEIE is generally
+ * updated by the middle of each month (its Quick Tips page says the 10th; the later bound avoids
+ * false alarms).
+ */
+export function snapshotResponse(
+  snapshot: {
+    metadata: Pick<SnapshotMetadata, 'list_as_of' | 'actions_through' | 'snapshot_id'>;
+    refreshStatus: Pick<RefreshStatus, 'last_outcome'>;
+  },
+  piiRedacted: boolean,
+  now: Date,
+) {
   const { list_as_of, actions_through, snapshot_id } = snapshot.metadata;
   const currentMonth = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
   const expected =
@@ -67,6 +85,7 @@ export function projectActive(row: ActiveRow, piiRedacted: boolean, today: strin
       : null;
   return {
     ...rowIdentity(row),
+    ...(row.added_in && { added_in: row.added_in }),
     general: row.general,
     ...(row.specialty && { specialty: row.specialty }),
     ...(row.npi && { npi: row.npi }),
@@ -110,9 +129,10 @@ export function screeningNotice(
   listAsOf: string,
   active: readonly ReturnType<typeof projectActive>[],
   reinstated: readonly ReturnType<typeof projectReinstatement>[],
+  activeTotal = active.length,
 ): string {
   const messages = [
-    active.length
+    activeTotal
       ? `Active-list candidates matched the LEIE snapshot dated ${listAsOf}. ${verifyCandidate}`
       : `No active-list candidates matched the LEIE snapshot dated ${listAsOf}. This result does not establish clearance. Screen nicknames and former names separately and consult the OIG Online Searchable Database at ${verificationUrl}. The LEIE omits CMS exclusions outside this OIG feed. See ${faqUrl}.`,
   ];

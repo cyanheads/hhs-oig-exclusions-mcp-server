@@ -20,6 +20,7 @@ import type {
   SnapshotMetadata,
   SupplementMonth,
 } from './mirror-types.js';
+import { publishAdditions, sameSupplement, validateAdditions } from './publish-additions.js';
 import { readStatus } from './snapshot-reader.js';
 import { type BindValue, MirrorStoreError, type Sqlite } from './sqlite.js';
 
@@ -36,15 +37,6 @@ function insert(table: string, columns: readonly string[], suffix = ''): string 
 
 const activeInsertKeys = activeKeys.filter((key) => key !== 'row_id');
 const reinstatementInsertKeys = reinstatementKeys.filter((key) => key !== 'row_id');
-
-function sameSupplement(previous: SupplementMonth | undefined, next: SupplementMonth): boolean {
-  return (
-    previous?.url === next.url &&
-    previous.digest === next.digest &&
-    previous.raw_count === next.raw_count &&
-    previous.row_count === next.row_count
-  );
-}
 
 function validateCoverage(metadata: SnapshotMetadata, months: readonly SupplementMonth[]): void {
   const latestMonth = metadata.actions_through.slice(0, 7);
@@ -83,9 +75,11 @@ function validateRedaction(row: Omit<ActiveRow, 'row_id'>): void {
 
 /** Commit an edition, retaining the identity and database keys of unchanged sources. */
 export function publishSnapshot(db: Sqlite, candidate: MirrorCandidate, redacted: boolean): void {
-  const { metadata, active, supplements } = candidate;
+  const { metadata, active, supplements, additions } = candidate;
   const months = supplements.map(({ metadata: month }) => month);
+  const additionMonths = additions.map(({ metadata: month }) => month);
   validateCoverage(metadata, months);
+  validateAdditions(additionMonths, metadata.actions_through.slice(0, 7));
   if (metadata.redacted !== redacted) throw invalid();
 
   db.transaction('write', () => {
@@ -97,10 +91,15 @@ export function publishSnapshot(db: Sqlite, candidate: MirrorCandidate, redacted
       previousMetadata.active_raw_count === metadata.active_raw_count &&
       previousMetadata.active_row_count === metadata.active_row_count;
     const previousMonths = new Map(previous.supplements.map((month) => [month.month, month]));
+    const previousAdditions = new Map(previous.additions.map((month) => [month.month, month]));
+    const sameAdditions =
+      previousAdditions.size === additions.length &&
+      additionMonths.every((month) => sameSupplement(previousAdditions.get(month.month), month));
     const sameEdition =
       sameActive &&
       previousMetadata.list_as_of === metadata.list_as_of &&
       previousMetadata.actions_through === metadata.actions_through &&
+      sameAdditions &&
       previousMonths.size === months.length &&
       months.every((month) => sameSupplement(previousMonths.get(month.month), month));
     if (Boolean(sameEdition) !== (previousMetadata?.snapshot_id === metadata.snapshot_id))
@@ -158,6 +157,8 @@ export function publishSnapshot(db: Sqlite, candidate: MirrorCandidate, redacted
       }
     }
 
+    publishAdditions(db, previousAdditions, additions, !sameActive || !sameAdditions);
+
     db.exec('DELETE FROM snapshot');
     db.statement(insert('snapshot', ['id', ...snapshotKeys])).run(
       1,
@@ -170,9 +171,10 @@ export function publishSnapshot(db: Sqlite, candidate: MirrorCandidate, redacted
 
 /** Verify physical, coverage, row-count and redaction invariants without materializing records. */
 export function verifySnapshot(db: Sqlite, status: MirrorStatus, redacted: boolean): void {
-  const { metadata, supplements } = status;
+  const { metadata, supplements, additions } = status;
   if (!metadata) return;
   validateCoverage(metadata, supplements);
+  validateAdditions(additions, metadata.actions_through.slice(0, 7));
   if (
     metadata.redacted !== redacted ||
     db.statement<{ quick_check: string }>('PRAGMA quick_check').get()?.quick_check !== 'ok' ||
@@ -183,6 +185,15 @@ export function verifySnapshot(db: Sqlite, status: MirrorStatus, redacted: boole
       .statement(`
       SELECT 1 FROM supplement_months m
       WHERE m.row_count <> (SELECT count(*) FROM reinstatements r WHERE r.supplement_month = m.month) LIMIT 1
+    `)
+      .get() !== undefined ||
+    db
+      .statement(`
+      SELECT 1 FROM addition_months m
+      WHERE m.row_count <> coalesce((SELECT sum(g.occurrences) FROM addition_groups g WHERE g.month = m.month), 0)
+      UNION ALL SELECT 1 FROM active a
+      WHERE a.added_in IS NOT NULL AND NOT EXISTS (SELECT 1 FROM addition_months m WHERE m.month = a.added_in)
+      LIMIT 1
     `)
       .get() !== undefined
   ) {

@@ -116,6 +116,11 @@ export function listReference(
             active_raw_count: snapshot.metadata.active_raw_count,
             active_row_count: snapshot.metadata.active_row_count,
             reinstatement_row_count: snapshot.metadata.reinstatement_row_count,
+            addition_months: snapshot.additions.map(({ month, url, row_count }) => ({
+              month,
+              url,
+              row_count,
+            })),
             supplement_months: snapshot.supplements.map(({ month, url, row_count }) => ({
               month,
               url,

@@ -1,7 +1,7 @@
 {
   "name": "hhs-oig-exclusions-mcp-server",
   "version": "0.1.1",
-  "description": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
+  "description": "Screen people and businesses against the HHS OIG exclusion list (LEIE) by name, NPI, or UPIN, and browse active exclusions via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
     "email": "casey@caseyjhand.com",
@@ -10,12 +10,12 @@
   "homepage": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server#readme",
   "repository": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server",
   "license": "Apache-2.0",
-  "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "cyanheads", "hhs-oig", "leie", "exclusion-screening", "healthcare-compliance", "credentialing"],
+  "keywords": ["mcp", "mcp-server", "model-context-protocol", "ai-agents", "ai-tools", "typescript", "bun", "stdio", "streamable-http", "cyanheads", "hhs-oig", "leie", "npi", "exclusion-screening", "healthcare-compliance", "credentialing"],
   "mcpServers": "./.codex-plugin/mcp.json",
   "interface": {
     "displayName": "hhs-oig-exclusions-mcp-server",
-    "shortDescription": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
-    "longDescription": "Screen a roster of people or businesses against a local copy of the HHS OIG List of Excluded Individuals/Entities. Review exact and fuzzy name candidates, recheck NPIs and UPINs, browse active exclusions by published attributes, and check which edition and reinstatement months the mirror holds. Verify candidate identities in the official OIG Online Searchable Database.",
+    "shortDescription": "Screen people and businesses against the HHS OIG exclusion list (LEIE) by name, NPI, or UPIN, and browse active exclusions via MCP. STDIO or Streamable HTTP.",
+    "longDescription": "Screen a roster of people or businesses against a local copy of the HHS OIG List of Excluded Individuals/Entities. Review exact and fuzzy name candidates, look up NPIs, UPINs, and exclusion IDs, browse active exclusions by published attributes, and check which edition and reinstatement months the mirror holds. Verify candidate identities in the official OIG Online Searchable Database.",
     "developerName": "cyanheads",
     "category": "research",
     "capabilities": ["Read"],

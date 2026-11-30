@@ -4,11 +4,13 @@
  */
 
 import type { NameRow, SnapshotReader } from '../mirror/mirror-types.js';
-import { normalizeName } from './normalize-name.js';
+import { entityNameTokens, fillsEntityField, normalizeName } from './normalize-name.js';
 
 type IndividualGroup = Map<string, Map<string, NameRow[]>>;
 interface NameIndex {
   entities: Map<string, NameRow[]>;
+  /** Business names that fill the source field, keyed by their tokens with designations kept. */
+  fullWidthEntities: Map<string, NameRow[]>;
   individuals: IndividualGroup;
 }
 
@@ -40,11 +42,16 @@ function addRow(index: Map<string, NameRow[]>, key: string, row: NameRow): void 
 function buildIndex(rows: Iterable<NameRow>): NameIndex {
   const individuals: IndividualGroup = new Map();
   const entities: Map<string, NameRow[]> = new Map();
+  const fullWidthEntities: Map<string, NameRow[]> = new Map();
 
   for (const row of rows) {
     if (row.kind === 'entity') {
-      const name = normalizeName(row.business_name ?? '', 'entity');
+      const published = row.business_name ?? '';
+      const name = normalizeName(published, 'entity');
       if (name) addRow(entities, name, row);
+      if (name && fillsEntityField(published)) {
+        addRow(fullWidthEntities, entityNameTokens(published), row);
+      }
       continue;
     }
     const last = normalizeName(row.last_name ?? '', 'last');
@@ -56,5 +63,5 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
     }
     addRow(firstNames, first, row);
   }
-  return { individuals, entities };
+  return { individuals, entities, fullWidthEntities };
 }

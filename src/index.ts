@@ -7,6 +7,7 @@ import './config/screening-privacy.js';
 
 import { createApp } from '@cyanheads/mcp-ts-core';
 import { sanitization } from '@cyanheads/mcp-ts-core/utils';
+import { getServerConfig } from './config/server-config.js';
 import { listReferenceTool } from './mcp-server/tools/definitions/list-reference.tool.js';
 import { screenIdentifierTool } from './mcp-server/tools/definitions/screen-identifier.tool.js';
 import { screenNameTool } from './mcp-server/tools/definitions/screen-name.tool.js';
@@ -14,24 +15,28 @@ import { searchExclusionsTool } from './mcp-server/tools/definitions/search-excl
 import { scheduleRefresh } from './services/mirror/scheduled-refresh.js';
 import { closeServingMirror } from './services/mirror/serving-mirror.js';
 
+/**
+ * Redact screening inputs and LEIE records by their containers plus distinctive field names. The
+ * framework matches a name as the ending of any word in a key, so generic leaves such as `name`,
+ * `value`, `state`, or `address` would also blank `toolName`, `applicationName`, and listener
+ * addresses in every log record.
+ */
 sanitization.setSensitiveFields([
   'parties',
   'identifiers',
-  'query',
+  'results',
+  'deferred',
+  'exclusions',
+  'hits',
+  'reinstated',
   'last_name',
   'first_name',
   'middle_name',
-  'name',
   'birth_year',
-  'state',
-  'value',
   'npi',
   'upin',
   'exclusion_id',
   'dob',
-  'address',
-  'city',
-  'zip',
 ]);
 let stopRefresh: (() => Promise<void>) | undefined;
 
@@ -41,8 +46,11 @@ await createApp({
   instructions:
     'Screen whole names, including aliases and former names in separate entries, with oig_screen_name or screen exact identifiers with oig_screen_identifier. Review list_as_of and actions_through, and verify candidates by SSN or EIN at https://exclusions.oig.hhs.gov/ while keeping both identifiers out of tool calls. Clearance requires official verification beyond a candidate or empty result, and oig_list_reference covers verification guidance, LEIE coverage, and mirror status while oig_search_exclusions supports discovery.',
   tools: [screenNameTool, screenIdentifierTool, searchExclusionsTool, listReferenceTool],
+  skills: 'skills',
   sessionMode: 'stateless',
   async setup(core) {
+    // Parse OIG_* settings now so an invalid value stops startup instead of the first tool call.
+    getServerConfig();
     if (core.config.mcpTransportType === 'http') stopRefresh = await scheduleRefresh();
   },
   async teardown() {

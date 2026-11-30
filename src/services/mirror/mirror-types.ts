@@ -8,6 +8,7 @@ export type SubjectKind = 'individual' | 'entity';
 export type IdentifierType = 'npi' | 'upin' | 'exclusion_id';
 
 export interface ActiveRow {
+  added_in?: string | null;
   address: string | null;
   birth_year: number | null;
   business_name: string | null;
@@ -44,6 +45,7 @@ export type NameRow = Pick<
   | 'kind'
   | 'last_name'
   | 'first_name'
+  | 'middle_name'
   | 'business_name'
   | 'exclusion_date'
 >;
@@ -84,6 +86,7 @@ export type RefreshCheck = { attemptedAt: string } & (
 );
 
 export interface MirrorStatus {
+  additions: readonly SupplementMonth[];
   metadata?: SnapshotMetadata;
   ready: boolean;
   refreshStatus: RefreshStatus;
@@ -91,6 +94,7 @@ export interface MirrorStatus {
 }
 
 export interface DiscoveryFilters {
+  added_in?: string | undefined;
   category?: string | undefined;
   excluded_from?: string | undefined;
   excluded_through?: string | undefined;
@@ -124,12 +128,20 @@ export type SourceRows<T> =
 
 export interface MirrorCandidate {
   active: SourceRows<ActiveRow>;
+  additions: readonly SupplementSource<{ group_key: string }>[];
   metadata: SnapshotMetadata;
-  supplements: readonly { metadata: SupplementMonth; source: SourceRows<ReinstatementRow> }[];
+  supplements: readonly SupplementSource<ReinstatementRow>[];
+}
+
+/** One validated file and its source-specific stored evidence. */
+export interface SupplementSource<T> {
+  metadata: SupplementMonth;
+  source: SourceRows<T>;
 }
 
 export interface SnapshotReader {
   activeByRowIds(rowIds: readonly number[]): ActiveRow[];
+  additions: readonly SupplementMonth[];
   byIdentifier(
     type: IdentifierType,
     value: string,

@@ -2,7 +2,7 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "hhs-oig-exclusions-mcp-server",
   "version": "0.1.1",
-  "description": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
+  "description": "Screen people and businesses against the HHS OIG exclusion list (LEIE) by name, NPI, or UPIN, and browse active exclusions via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "Casey Hand",
     "email": "casey@caseyjhand.com",
@@ -18,9 +18,13 @@
     "ai-agents",
     "ai-tools",
     "typescript",
+    "bun",
+    "stdio",
+    "streamable-http",
     "cyanheads",
     "hhs-oig",
     "leie",
+    "npi",
     "exclusion-screening",
     "healthcare-compliance",
     "credentialing"

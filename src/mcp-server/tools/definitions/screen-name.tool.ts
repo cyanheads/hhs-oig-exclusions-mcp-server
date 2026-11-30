@@ -31,13 +31,28 @@ const location = {
       'Defaults to standard, which requires both whole names for an individual or a whole business name. Prefix requires at least one individual name prefix and full-detail mode.',
     ),
 };
-const index = z.number().int().describe('Original zero-based roster position.');
+const index = z
+  .number()
+  .int()
+  .nonnegative()
+  .describe('Original zero-based roster position. Defaults to the current input position.');
+const offset = z
+  .number()
+  .int()
+  .nonnegative()
+  .describe(
+    'Position among fuzzy or prefix candidates. Use next_offset to continue on the same snapshot.',
+  );
+const continuationFields = { index: index.optional(), offset: offset.optional() };
 const unexpectedPartyFields = 'Supply only the documented fields for this party.';
 const individual = z
   .strictObject({
     kind: z.literal('individual').describe('An individual clinician, employee, or other person.'),
     last_name: z.string().optional().describe('Whole last name at exclusion.'),
-    first_name: z.string().optional().describe('Whole first name at exclusion.'),
+    first_name: z
+      .string()
+      .optional()
+      .describe('First name at exclusion, which may include additional given names.'),
     middle_name: z.string().optional().describe('Middle name to corroborate.'),
     birth_year: z.number().optional().describe('Four-digit birth year to corroborate.'),
     ...location,
@@ -62,17 +77,29 @@ const hit = activeRecord
         similarity: z
           .object({
             last: z.number().optional().describe('Surname similarity for an individual.'),
-            first: z.number().optional().describe('First-name similarity for an individual.'),
+            first: z
+              .number()
+              .optional()
+              .describe(
+                'Given-name similarity. For given_name_split, the lower of the first- and middle-name scores. For first_name_from_middle, the score against the published middle name.',
+              ),
             name: z.number().optional().describe('Whole-name similarity for a business.'),
           })
           .optional()
           .describe('Jaro–Winkler similarity from 0 to 1, omitted for prefix matches.'),
         fields_matched: z
           .array(z.string())
-          .describe('Name fields or tokens that produced the candidate.'),
+          .describe(
+            'Name fields or tokens that produced the candidate. given_name_split compares the supplied given names with FIRSTNAME and MIDNAME, and first_name_from_middle marks a MIDNAME match when FIRSTNAME is an initial. name_truncated marks a business name that fills OIG’s 30-character field and begins the supplied name.',
+          ),
         corroboration: z
           .object({
-            middle_name: compared.optional().describe('Middle name comparison.'),
+            middle_name: z
+              .enum([...compared.options, 'initial_match'])
+              .optional()
+              .describe(
+                'Middle name comparison. initial_match marks an initial agreeing with a full middle name.',
+              ),
             birth_year: compared.optional().describe('Birth year comparison.'),
             state: compared.describe('State comparison.'),
             npi: compared.describe('NPI comparison.'),
@@ -92,7 +119,7 @@ const resultFields = {
 
 export const screenNameTool = tool('oig_screen_name', {
   description:
-    'Screen the first 25 roster entries by individual or business name and resubmit any deferred entries. Review name-match evidence and separate reinstatement records, then verify candidates with OIG.',
+    'Screen the first 25 roster entries by individual or business name and resubmit any deferred entries unchanged. Use next_offset as the party offset to continue reviewing non-strict candidates. Review match evidence and separate reinstatements, then verify candidates with OIG.',
   annotations: localRead,
   input: privateInput(
     {
@@ -100,12 +127,14 @@ export const screenNameTool = tool('oig_screen_name', {
         .array(
           z
             .discriminatedUnion('kind', [
-              privateInput(individual.shape, unexpectedPartyFields).describe(
-                'Individual screening fields.',
-              ),
-              privateInput(entity.shape, unexpectedPartyFields).describe(
-                'Business screening fields.',
-              ),
+              privateInput(
+                { ...individual.shape, ...continuationFields },
+                unexpectedPartyFields,
+              ).describe('Individual screening fields.'),
+              privateInput(
+                { ...entity.shape, ...continuationFields },
+                unexpectedPartyFields,
+              ).describe('Business screening fields.'),
             ])
             .describe('Individual or organization to screen.'),
         )
@@ -136,12 +165,17 @@ export const screenNameTool = tool('oig_screen_name', {
                   .int()
                   .describe('Matching active rows before capping fuzzy or prefix matches.'),
                 hits: z.array(hit).describe('Active candidates, strongest first.'),
-                fuzzy_capped: z.boolean().describe('More than ten fuzzy candidates matched.'),
+                fuzzy_capped: z.boolean().describe('More fuzzy candidates follow this page.'),
                 prefix_capped: z
                   .boolean()
                   .optional()
                   .describe(
-                    'Whether more than ten prefix candidates matched, present only in prefix mode.',
+                    'Whether more prefix candidates follow this page, present only in prefix mode.',
+                  ),
+                next_offset: offset
+                  .nullable()
+                  .describe(
+                    'Offset for the next page of non-strict candidates, or null when exhausted.',
                   ),
                 reinstated: z
                   .array(reinstatement)
@@ -156,8 +190,10 @@ export const screenNameTool = tool('oig_screen_name', {
       .array(
         z
           .discriminatedUnion('kind', [
-            individual.extend({ index }).describe('Deferred individual.'),
-            entity.extend({ index }).describe('Deferred entity.'),
+            individual
+              .extend({ index, offset: offset.optional() })
+              .describe('Deferred individual.'),
+            entity.extend({ index, offset: offset.optional() }).describe('Deferred entity.'),
           ])
           .describe('Unprocessed roster entry with its original position.'),
       )

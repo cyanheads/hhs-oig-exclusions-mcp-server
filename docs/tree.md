@@ -1,6 +1,6 @@
 # hhs-oig-exclusions-mcp-server - Directory Structure
 
-Generated on: 2026-11-30 18:08:37
+Generated on: 2026-11-30 20:45:48
 
 ```text
 hhs-oig-exclusions-mcp-server/
@@ -135,6 +135,9 @@ hhs-oig-exclusions-mcp-server/
 │   ├── prune-musl-packages.ts
 │   ├── release-github.ts
 │   └── tree.ts
+├── skills/
+│   └── hhs-oig-exclusions-guide/
+│       └── SKILL.md
 ├── src/
 │   ├── cli/
 │   │   └── mirror.ts
@@ -175,6 +178,7 @@ hhs-oig-exclusions-mcp-server/
 │   │       ├── mirror-schema.ts
 │   │       ├── mirror-store.ts
 │   │       ├── mirror-types.ts
+│   │       ├── publish-additions.ts
 │   │       ├── publish-snapshot.ts
 │   │       ├── refresh-error.ts
 │   │       ├── refresh-mirror.ts
@@ -184,18 +188,26 @@ hhs-oig-exclusions-mcp-server/
 │   │       └── sqlite.ts
 │   └── index.ts
 ├── tests/
+│   ├── config/
+│   │   └── server-config.test.ts
 │   ├── fuzz/
 │   ├── helpers/
 │   │   └── synthetic-leie.ts
 │   ├── integration/
-│   │   └── screening-privacy.test.ts
+│   │   ├── screening-privacy.test.ts
+│   │   └── startup-config.test.ts
 │   ├── mcp-server/
+│   │   ├── additions-contract.test.ts
 │   │   └── screening-contract.test.ts
 │   ├── mirror/
 │   │   ├── leie-source.test.ts
 │   │   └── refresh-mirror.test.ts
 │   ├── prompts/
 │   ├── resources/
+│   ├── services/
+│   │   └── leie/
+│   │       ├── authority-reference.test.ts
+│   │       └── response.test.ts
 │   ├── smoke/
 │   └── tools/
 ├── .dockerignore

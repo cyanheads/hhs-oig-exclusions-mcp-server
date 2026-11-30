@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /** @fileoverview Operator entry point for initializing, refreshing, and verifying the LEIE mirror. */
-import { McpError } from '@cyanheads/mcp-ts-core/errors';
+import { JsonRpcErrorCode, McpError } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../config/server-config.js';
 import { openMirrorStore } from '../services/mirror/mirror-store.js';
 import type { MirrorStatus } from '../services/mirror/mirror-types.js';
@@ -19,6 +19,7 @@ function summary(status: MirrorStatus) {
     active_row_count: metadata.active_row_count,
     reinstatement_row_count: metadata.reinstatement_row_count,
     supplement_month_count: status.supplements.length,
+    addition_month_count: status.additions.length,
   };
 }
 
@@ -58,14 +59,19 @@ async function main(args: string[]): Promise<void> {
 try {
   await main(process.argv.slice(2));
 } catch (error) {
-  const failure =
-    error instanceof RefreshError
-      ? error
-      : new RefreshError(
-          error instanceof McpError && error.data?.reason === 'unsafe_mirror_permissions'
-            ? 'unsafe_mirror_permissions'
-            : 'store_failure',
-        );
-  process.stderr.write(`${failure.reason}: ${failure.message}\n`);
+  if (error instanceof McpError && error.code === JsonRpcErrorCode.ConfigurationError) {
+    // The message names each invalid OIG_* variable and what it accepts.
+    process.stderr.write(`${error.message}\n`);
+  } else {
+    const failure =
+      error instanceof RefreshError
+        ? error
+        : new RefreshError(
+            error instanceof McpError && error.data?.reason === 'unsafe_mirror_permissions'
+              ? 'unsafe_mirror_permissions'
+              : 'store_failure',
+          );
+    process.stderr.write(`${failure.reason}: ${failure.message}\n`);
+  }
   process.exitCode = 1;
 }

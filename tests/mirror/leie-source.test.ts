@@ -16,6 +16,7 @@ const manifest = banner + activeLink + february + december;
 describe('LEIE edition manifest', () => {
   it('recognizes sparse releases and sorts the stated months across years', () => {
     expect(parseManifest(manifest)).toEqual({
+      additions: [],
       releaseDate: '2024-03-06',
       actionsThrough: '2024-02-29',
       months: [
@@ -129,5 +130,16 @@ describe('LEIE CSV', () => {
     await expect(
       parseLeieCsv(encode(csv([{ LASTNAME: 'SYNTH', REINDATE: '00000000' }])), supplement),
     ).rejects.toMatchObject({ reason: 'invalid_csv' });
+  });
+});
+it('recognizes the linked exclusion supplement separately from the reinstatement month', () => {
+  const html = `<h3>12-06-2026</h3><p>Last Update</p>
+    <a href="/exclusions/downloadables/UPDATED.csv">11-2026 Updated LEIE Database</a>
+    <li>11-2026 Reinstatements <a href="/exclusions/downloadables/2026/2611rein.csv">CSV</a></li>
+    <li>11-2026 Exclusions <a href="/exclusions/downloadables/2026/2611excl.csv">CSV</a></li>`;
+  expect(parseManifest(html)).toMatchObject({
+    additions: [
+      { month: '2026-11', url: 'https://oig.hhs.gov/exclusions/downloadables/2026/2611excl.csv' },
+    ],
   });
 });

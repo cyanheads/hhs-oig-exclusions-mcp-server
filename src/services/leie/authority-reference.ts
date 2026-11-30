@@ -21,8 +21,15 @@ const noMinimum = 'No statutory minimum';
 const stateScope = 'Medicare and state health care programs';
 const federalScope =
   'Federal health care programs except the Federal Employees Health Benefits Program';
+/**
+ * Balanced Budget Act of 1997 §4331(c) extended §1128 exclusions to all Federal health care
+ * programs, effective on enactment, August 5, 1997 (§4331(f)(2)). Before then a §1128 exclusion
+ * covered Medicare and the State health care programs of 42 U.S.C. 1320a-7(h); CHIP joined that
+ * definition through the same Act (§4901(b)(2)).
+ */
+const federalScopeFrom = '1997-08-05';
 const priorScope =
-  'Medicare, Medicaid, the Maternal and Child Health and Social Services block grants, and CHIP';
+  'Medicare, Medicaid, and the Maternal and Child Health Services and Social Services block grants';
 
 const documentedAuthorities = [
   ['1128a1', '1128(a)(1)', 'Conviction of program-related crimes', minimumFive],
@@ -149,7 +156,7 @@ const catalog = [
       scope:
         code === '1156'
           ? stateScope
-          : `From 1997-08-04: ${federalScope}. Before 1997-08-04: ${priorScope}.`,
+          : `From ${federalScopeFrom}: ${federalScope}. Before ${federalScopeFrom}: ${priorScope}.`,
     }),
   ),
   ...interpretedAuthorities,
@@ -161,7 +168,7 @@ export function exclusionType(code: string, effectiveDate?: string): ExclusionTy
   const entry = typesByCode.get(code.toUpperCase());
   if (!entry) return { code, status: 'unknown', source_url: downloadsUrl };
   if (effectiveDate && entry.status === 'documented' && entry.code !== '1156') {
-    return { ...entry, code, scope: effectiveDate < '1997-08-04' ? priorScope : federalScope };
+    return { ...entry, code, scope: effectiveDate < federalScopeFrom ? priorScope : federalScope };
   }
   return { ...entry, code };
 }

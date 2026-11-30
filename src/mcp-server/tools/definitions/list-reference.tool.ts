@@ -27,7 +27,10 @@ const supplement = z
     month: z.string().describe('Action month.'),
     url: z.string().describe('Official CSV download.'),
   })
-  .describe('One retained reinstatement file.');
+  .describe('One retained supplement file.');
+const countedSupplement = supplement
+  .extend({ row_count: z.number().int().describe('Distinct supplement rows.') })
+  .describe('Retained supplement and size.');
 
 export const listReferenceTool = tool('oig_list_reference', {
   description:
@@ -81,7 +84,7 @@ export const listReferenceTool = tool('oig_list_reference', {
         supplement_months: z
           .array(supplement)
           .optional()
-          .describe('Available files in this snapshot.'),
+          .describe('Retained reinstatement supplement files in this snapshot.'),
       })
       .optional()
       .describe('How to interpret reinstatements and waivers.'),
@@ -119,13 +122,15 @@ export const listReferenceTool = tool('oig_list_reference', {
           .optional()
           .describe('Reinstatement records in retained files.'),
         supplement_months: z
-          .array(
-            supplement
-              .extend({ row_count: z.number().int().describe('Distinct supplement rows.') })
-              .describe('Retained supplement and size.'),
-          )
+          .array(countedSupplement)
           .optional()
           .describe('Reinstatement coverage by month.'),
+        addition_months: z
+          .array(countedSupplement)
+          .optional()
+          .describe(
+            'Addition supplement coverage by action month. Counts include records since removed from the active list.',
+          ),
       })
       .optional()
       .describe('Local readiness, coverage, and last source check.'),

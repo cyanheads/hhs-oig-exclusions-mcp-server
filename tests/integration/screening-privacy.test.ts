@@ -111,6 +111,14 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
     expect(await receive(6)).toMatchObject({
       result: { isError: true, structuredContent: { error: { code: -32602 } } },
     });
+    send({
+      id: 7,
+      method: 'tools/call',
+      params: { name: 'oig_list_reference', arguments: { topic: 'screening_guidance' } },
+    });
+    expect(await receive(7)).toMatchObject({
+      result: { structuredContent: { pii_redacted: true } },
+    });
     child.kill('SIGTERM');
     await closed;
     expect(stderr).toContain('oig_screen_name');
@@ -131,6 +139,8 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
       expect(combined).not.toContain(value);
     }
     expect(combined).not.toContain('Tool failure payload');
+    expect(combined).toContain('"applicationName":"hhs-oig-exclusions-mcp-server"');
+    expect(combined).toContain('"toolName":"oig_list_reference"');
   } finally {
     child.kill('SIGTERM');
     try {

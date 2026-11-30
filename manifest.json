@@ -2,7 +2,7 @@
   "manifest_version": "0.3",
   "name": "hhs-oig-exclusions-mcp-server",
   "version": "0.1.1",
-  "description": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
+  "description": "Screen people and businesses against the HHS OIG exclusion list (LEIE) by name, NPI, or UPIN, and browse active exclusions via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads"
   },
@@ -45,7 +45,7 @@
     "OIG_REDACT_PII": {
       "type": "string",
       "title": "Redact personal information",
-      "description": "Keep personal details redacted. Only the explicit value false selects the full-detail local mirror.",
+      "description": "Keep personal details redacted. false, 0, no, off, n, or disabled selects the full-detail local mirror; an unrecognized value stops the server.",
       "required": false,
       "default": "true"
     }

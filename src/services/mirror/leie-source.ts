@@ -6,7 +6,7 @@ import { RefreshError } from './refresh-error.js';
 const origin = 'https://oig.hhs.gov';
 const pagePath = '/exclusions/leie-database-supplement-downloads/';
 const activePath = '/exclusions/downloadables/UPDATED.csv';
-const supplementPath = /^\/exclusions\/downloadables\/(\d{4})\/(\d{2})(\d{2})rein\.csv$/;
+const supplementPath = /^\/exclusions\/downloadables\/(\d{4})\/(\d{2})(\d{2})(rein|excl)\.csv$/;
 const transientStatus = new Set([408, 429, 500, 502, 503, 504]);
 
 /** The canonical active file URL. */
@@ -19,6 +19,7 @@ interface MonthLink {
 
 interface Manifest {
   actionsThrough: string;
+  additions: MonthLink[];
   months: MonthLink[];
   releaseDate: string;
 }
@@ -60,19 +61,28 @@ function exactDownloadHref(href: string): string {
   return href.startsWith(`${origin}/`) ? href.slice(origin.length) : href;
 }
 
-function supplementMonth(path: string): string | undefined {
+function supplementMonth(path: string, kind?: 'rein' | 'excl'): string | undefined {
   const parts = supplementPath.exec(path);
   const year = parts?.[1];
   const month = parts?.[3];
-  if (!year || !month || year.slice(2) !== parts?.[2] || !calendarDate(year, month, '01')) {
+  if (
+    !year ||
+    !month ||
+    (kind && parts?.[4] !== kind) ||
+    year.slice(2) !== parts?.[2] ||
+    !calendarDate(year, month, '01')
+  ) {
     return undefined;
   }
   return `${year}-${month}`;
 }
 
 /** Identify a persisted supplement only when it names the canonical OIG download. */
-export function publishedSupplementMonth(url: string): string | undefined {
-  return url.startsWith(`${origin}/`) ? supplementMonth(url.slice(origin.length)) : undefined;
+export function publishedSupplementMonth(
+  url: string,
+  kind: 'rein' | 'excl' = 'rein',
+): string | undefined {
+  return url.startsWith(`${origin}/`) ? supplementMonth(url.slice(origin.length), kind) : undefined;
 }
 
 /** Parse only the official release banner and labelled download links. */
@@ -101,33 +111,39 @@ export function parseManifest(html: string): Manifest {
   if (!actionsThrough.startsWith(actionMonth)) throw new RefreshError('invalid_manifest');
 
   const links = new Map<string, MonthLink>();
+  const additions = new Map<string, MonthLink>();
   for (const [, item = ''] of html.matchAll(/<li\b[^>]*>((?:(?!<li\b)[\s\S])*?)<\/li>/gi)) {
-    const label = /\b(\d{2}-\d{4}) Reinstatements?\b/i.exec(visibleText(item))?.[1];
+    const [, label, name] =
+      /\b(\d{2}-\d{4}) (Reinstatements?|Exclusions?)\b/i.exec(visibleText(item)) ?? [];
     if (!label) continue;
+    const kind = name?.toLowerCase().startsWith('exclusion') ? 'excl' : 'rein';
+    const inventory = kind === 'excl' ? additions : links;
     const hrefs = [...item.matchAll(/<a\b[^>]*\shref\s*=\s*(["'])(.*?)\1/gi)];
     const href = hrefs[0]?.[2];
     const monthKey = monthFromLabel(label);
     const path = href ? exactDownloadHref(href) : '';
     if (
       hrefs.length !== 1 ||
-      supplementMonth(path) !== monthKey ||
+      supplementMonth(path, kind) !== monthKey ||
       monthKey > actionMonth ||
-      links.has(monthKey)
+      inventory.has(monthKey)
     ) {
       throw new RefreshError('invalid_manifest');
     }
-    links.set(monthKey, { month: monthKey, url: origin + path });
+    inventory.set(monthKey, { month: monthKey, url: origin + path });
   }
   if (!links.has(actionMonth)) throw new RefreshError('invalid_manifest');
   for (const [, , href = ''] of anchors) {
     const path = exactDownloadHref(href);
     if (!supplementPath.test(path)) continue;
     const month = supplementMonth(path);
-    if (!month || links.get(month)?.url !== origin + path)
+    const inventory = path.endsWith('excl.csv') ? additions : links;
+    if (!month || inventory.get(month)?.url !== origin + path)
       throw new RefreshError('invalid_manifest');
   }
-  const months = [...links.values()].sort((left, right) => left.month.localeCompare(right.month));
-  return { releaseDate, actionsThrough, months };
+  const sorted = (inventory: Map<string, MonthLink>) =>
+    [...inventory.values()].sort((left, right) => left.month.localeCompare(right.month));
+  return { releaseDate, actionsThrough, months: sorted(links), additions: sorted(additions) };
 }
 
 /** Parse an HTTP Last-Modified validator and return its UTC calendar date. */

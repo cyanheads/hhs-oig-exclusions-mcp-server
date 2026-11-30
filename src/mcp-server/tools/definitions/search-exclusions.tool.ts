@@ -24,7 +24,7 @@ const partyKind = z.enum(['entity', 'individual']).describe('Party type to inclu
 
 export const searchExclusionsTool = tool('oig_search_exclusions', {
   description:
-    'Browse active LEIE exclusions using combined filters for state, category, authority, party type, and effective date. Redacted pages show entities and still count matching individuals. For identity checks, use oig_screen_name or oig_screen_identifier.',
+    'Browse active LEIE exclusions using combined filters for state, category, authority, party type, effective date, and the month OIG added a row. Redacted pages show entities and still count matching individuals. For identity checks, use oig_screen_name or oig_screen_identifier.',
   annotations: localRead,
   input: privateInput(
     {
@@ -38,7 +38,7 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
         .string()
         .optional()
         .describe(
-          'Full general or specialty label from oig_list_reference with topic categories, matched without regard to case.',
+          'General or specialty label from oig_list_reference with topic categories, matched without regard to case. For a label longer than 20 characters, the first 20 characters with trailing spaces removed must equal a published label.',
         ),
       exclusion_type: z
         .string()
@@ -52,6 +52,13 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
         .describe('Restrict totals and visible rows to this party type.'),
       excluded_from: optionalDate.describe('Inclusive first effective date.'),
       excluded_through: optionalDate.describe('Inclusive last effective date.'),
+      added_in: z
+        .string()
+        .regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/, 'Supply an action month in YYYY-MM format.')
+        .optional()
+        .describe(
+          'OIG action month from mirror_status addition_months, in YYYY-MM format. A row’s effective date can be in a different month.',
+        ),
       limit: z
         .number()
         .int()
@@ -142,6 +149,14 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
       thrownBy: 'service',
       when: 'The first effective date follows the last.',
       recovery: 'Supply an end date on or after the starting date.',
+    },
+    {
+      reason: 'addition_month_unavailable',
+      code: JsonRpcErrorCode.ValidationError,
+      thrownBy: 'service',
+      when: 'The snapshot has no addition supplement for the requested month.',
+      recovery:
+        'Use oig_list_reference with topic mirror_status and choose a month from addition_months.',
     },
   ],
   enrichment: {

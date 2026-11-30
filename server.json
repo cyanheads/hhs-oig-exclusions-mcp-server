@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.cyanheads/hhs-oig-exclusions-mcp-server",
   "title": "hhs-oig-exclusions-mcp-server",
-  "description": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN.",
+  "description": "Screen people and businesses against the HHS OIG exclusion list (LEIE) by name, NPI, or UPIN.",
   "repository": {
     "url": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server",
     "source": "github"
@@ -31,7 +31,7 @@
         },
         {
           "name": "OIG_REDACT_PII",
-          "description": "Keep personal details redacted. Only the explicit value false selects the full-detail local mirror.",
+          "description": "Keep personal details redacted. false, 0, no, off, n, or disabled selects the full-detail local mirror; an unrecognized value stops the server.",
           "format": "string",
           "isRequired": false,
           "default": "true"
@@ -97,7 +97,7 @@
         },
         {
           "name": "OIG_REDACT_PII",
-          "description": "Keep personal details redacted. Only the explicit value false selects the full-detail local mirror.",
+          "description": "Keep personal details redacted. false, 0, no, off, n, or disabled selects the full-detail local mirror; an unrecognized value stops the server.",
           "format": "string",
           "isRequired": false,
           "default": "true"

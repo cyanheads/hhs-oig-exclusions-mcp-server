@@ -5,7 +5,7 @@
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import { normalizeDiscovery } from '../mirror/mirror-schema.js';
-import type { DiscoveryFilters, SnapshotReader } from '../mirror/mirror-types.js';
+import type { DiscoveryFilters, DiscoveryRows, SnapshotReader } from '../mirror/mirror-types.js';
 import { faqUrl, verifyCandidate, waiverUrl } from './authority-reference.js';
 import { calendarDate, projectActive, snapshotResponse } from './response.js';
 
@@ -18,6 +18,57 @@ export interface SearchInput extends DiscoveryFilters {
 
 const columnNames = ['general', 'specialty'] as const;
 
+/** OIG publishes GENERAL and SPECIALTY labels cut at 20 characters. */
+const categoryWidth = 20;
+
+/**
+ * Resolve a normalized category to a published label: the exact label, or, for a supplied label
+ * longer than OIG's 20-character field, the one label equal to its first 20 characters (trailing
+ * space trimmed, as OIG's cut leaves it). `publishedAs` is set only when the supplied label was
+ * read as a cut one.
+ */
+function resolveCategory(
+  snapshot: SnapshotReader,
+  category: string,
+): { category: string; publishedAs?: string } {
+  const labels = snapshot.categories().map(({ label }) => label);
+  if (labels.some((label) => normalizeDiscovery(label) === category)) return { category };
+  if (category.length > categoryWidth) {
+    const prefix = category.slice(0, categoryWidth).trimEnd();
+    const matches = new Set(labels.filter((label) => normalizeDiscovery(label) === prefix));
+    const [published] = matches;
+    if (matches.size === 1 && published !== undefined) {
+      return { category: prefix, publishedAs: published };
+    }
+  }
+  throw validationError(
+    'The category is absent from this release. Use oig_list_reference with topic categories to see this release’s values.',
+    { reason: 'unknown_category' },
+  );
+}
+
+/**
+ * Explain a page without rows. A published release always has active rows, so an unfiltered
+ * search reaches only the first two branches.
+ */
+function emptyPageNotice(
+  rows: DiscoveryRows,
+  offset: number,
+  piiRedacted: boolean,
+  filters: DiscoveryFilters,
+): string {
+  if (rows.visibleTotal > 0) {
+    return `This page is empty because offset ${offset} is past the last of the ${rows.visibleTotal} visible rows. Restart at offset 0 or use a lower offset.`;
+  }
+  if (piiRedacted && rows.individualTotal > 0) {
+    return `This page is empty because all ${rows.individualTotal} matching rows are individuals.`;
+  }
+  const applied = Object.entries(filters)
+    .filter(([, value]) => value !== undefined)
+    .map(([name]) => name);
+  return `This page is empty because no active row matches every supplied filter (${applied.join(', ')}). Filters combine with AND, so remove or widen one of them.`;
+}
+
 /** Apply conjunctive filters and page over rows visible in the serving mode. */
 export function searchExclusions(
   snapshot: SnapshotReader,
@@ -26,9 +77,10 @@ export function searchExclusions(
   now = new Date(),
 ) {
   if (input.snapshot_id !== undefined && input.snapshot_id !== snapshot.metadata.snapshot_id) {
-    throw validationError('The LEIE release changed. Restart at offset 0.', {
-      reason: 'snapshot_changed',
-    });
+    throw validationError(
+      'The snapshot_id does not match the current LEIE release. Restart at offset 0.',
+      { reason: 'snapshot_changed' },
+    );
   }
   if (
     input.excluded_from &&
@@ -40,24 +92,32 @@ export function searchExclusions(
     });
   }
 
+  if (
+    input.added_in !== undefined &&
+    !snapshot.additions.some(({ month }) => month === input.added_in)
+  ) {
+    throw validationError(
+      'The requested action month is outside this snapshot’s addition coverage.',
+      {
+        reason: 'addition_month_unavailable',
+      },
+    );
+  }
+
+  const resolvedCategory =
+    input.category === undefined
+      ? undefined
+      : resolveCategory(snapshot, normalizeDiscovery(input.category));
   const filters: DiscoveryFilters = {
+    added_in: input.added_in,
     state: input.state,
-    category: input.category === undefined ? undefined : normalizeDiscovery(input.category),
+    category: resolvedCategory?.category,
     exclusion_type:
       input.exclusion_type === undefined ? undefined : normalizeDiscovery(input.exclusion_type),
     kind: input.kind,
     excluded_from: input.excluded_from,
     excluded_through: input.excluded_through,
   };
-  if (
-    filters.category !== undefined &&
-    !snapshot.categories().some(({ label }) => normalizeDiscovery(label) === filters.category)
-  ) {
-    throw validationError(
-      'The category is absent from this release. Use oig_list_reference with topic categories to see this release’s values.',
-      { reason: 'unknown_category' },
-    );
-  }
   if (
     filters.exclusion_type !== undefined &&
     !snapshot.exclusionTypes().some((code) => normalizeDiscovery(code) === filters.exclusion_type)
@@ -86,6 +146,12 @@ export function searchExclusions(
   }));
 
   const messages = [
+    ...(resolvedCategory?.publishedAs === undefined
+      ? []
+      : [
+          `Read category "${input.category}" as the published label "${resolvedCategory.publishedAs}", which OIG cuts at 20 characters.`,
+        ]),
+    ...(exclusions.length === 0 ? [emptyPageNotice(rows, offset, piiRedacted, filters)] : []),
     `Use oig_screen_name or oig_screen_identifier for screening. ${verifyCandidate} The LEIE omits CMS exclusions outside this OIG feed. See ${faqUrl}.`,
   ];
   if (piiRedacted)

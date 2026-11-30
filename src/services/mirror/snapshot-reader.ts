@@ -31,9 +31,10 @@ import type {
 } from './mirror-types.js';
 import { type BindValue, MirrorStoreError, type Sqlite } from './sqlite.js';
 
-const activeColumns = activeKeys.join(', ');
+const activeColumns = [...activeKeys, 'added_in'].join(', ');
 const reinstatementColumns = reinstatementKeys.join(', ');
-const names = 'row_id, source_order, kind, last_name, first_name, business_name, exclusion_date';
+const names =
+  'row_id, source_order, kind, last_name, first_name, middle_name, business_name, exclusion_date';
 
 /** Read coverage and latest independent check diagnostics from the surrounding transaction. */
 export function readStatus(db: Sqlite): MirrorStatus {
@@ -54,7 +55,7 @@ export function readStatus(db: Sqlite): MirrorStatus {
     last_outcome: null,
     last_failure_reason: null,
   };
-  if (!raw) return { ready: false, supplements: [], refreshStatus };
+  if (!raw) return { ready: false, supplements: [], additions: [], refreshStatus };
   const supplements = db
     .statement<SupplementMonth>(
       `SELECT ${supplementKeys.join(', ')} FROM supplement_months ORDER BY month`,
@@ -64,6 +65,11 @@ export function readStatus(db: Sqlite): MirrorStatus {
     ready: true,
     metadata: { ...raw, redacted: raw.redacted === 1 },
     supplements,
+    additions: db
+      .statement<SupplementMonth>(
+        `SELECT ${supplementKeys.join(', ')} FROM addition_months ORDER BY month`,
+      )
+      .all(),
     refreshStatus,
   };
 }
@@ -71,6 +77,10 @@ export function readStatus(db: Sqlite): MirrorStatus {
 function search(db: Sqlite, filters: DiscoveryFilters, page: DiscoveryPage): DiscoveryRows {
   const predicates: string[] = [];
   const values: BindValue[] = [];
+  if (filters.added_in !== undefined) {
+    predicates.push('added_in = ?');
+    values.push(filters.added_in);
+  }
   if (filters.state !== undefined) {
     predicates.push('state = ?');
     values.push(filters.state.trim().toUpperCase());
@@ -123,7 +133,7 @@ function search(db: Sqlite, filters: DiscoveryFilters, page: DiscoveryPage): Dis
 export function makeSnapshotReader(
   db: Sqlite,
   metadata: SnapshotMetadata,
-  { supplements, refreshStatus }: MirrorStatus,
+  { supplements, additions, refreshStatus }: MirrorStatus,
 ): { reader: SnapshotReader; expire(): void } {
   let active = true;
   function guard(): void {
@@ -142,6 +152,7 @@ export function makeSnapshotReader(
     reader: {
       metadata,
       supplements,
+      additions,
       refreshStatus,
       nameRows(dataset: Dataset): Iterable<NameRow> {
         guard();

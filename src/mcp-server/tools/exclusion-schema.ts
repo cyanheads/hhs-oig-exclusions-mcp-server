@@ -47,6 +47,12 @@ const identity = {
 export const activeRecord = z
   .object({
     ...identity,
+    added_in: z
+      .string()
+      .optional()
+      .describe(
+        'OIG action month from a retained exclusion supplement, when the active row can be attributed unambiguously.',
+      ),
     general: z.string().describe('General provider category at exclusion.'),
     specialty: z.string().optional().describe('Published specialty label.'),
     npi: z.string().optional().describe('National Provider Identifier on file.'),

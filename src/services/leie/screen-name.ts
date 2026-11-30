@@ -7,7 +7,7 @@ import type { ActiveRow, NameRow, SnapshotReader } from '../mirror/mirror-types.
 import { validNpi } from './identifier.js';
 import { jaroWinkler } from './jaro-winkler.js';
 import { nameIndex } from './name-index.js';
-import { normalizeName } from './normalize-name.js';
+import { entityNameTokens, normalizeName, splitGivenName } from './normalize-name.js';
 import {
   calendarDate,
   projectActive,
@@ -39,7 +39,7 @@ type Entity = CommonParty & {
 /** Structurally valid name request. Required names and corroborator values are checked per item. */
 export type NameParty = Individual | Entity;
 export interface NameScreenInput {
-  parties: readonly NameParty[];
+  parties: readonly (NameParty & { index?: number | undefined; offset?: number | undefined })[];
 }
 
 type Index = ReturnType<typeof nameIndex>['active'];
@@ -120,8 +120,24 @@ function refuseReason(
   return undefined;
 }
 
-function strictRows(index: Index, query: NameParty): readonly NameRow[] {
-  if (query.kind === 'entity') return index.entities.get(query.name ?? '') ?? [];
+/**
+ * Rows whose published business name fills OIG's 30-character field and begins the supplied name.
+ * Comparing normalized tokens with designations kept lets a cut-short name match a full legal name
+ * written with different punctuation, while "…CARE INC" still rejects "…CARE PARTNERS".
+ */
+function* fullWidthRows(index: Index, supplied: string): Iterable<NameRow> {
+  const tokens = entityNameTokens(supplied);
+  for (const [published, group] of index.fullWidthEntities) {
+    if (tokens.startsWith(published)) yield* group;
+  }
+}
+
+function strictRows(index: Index, query: NameParty, supplied: string): readonly NameRow[] {
+  if (query.kind === 'entity') {
+    const rows = new Set(index.entities.get(query.name ?? ''));
+    for (const row of fullWidthRows(index, supplied)) rows.add(row);
+    return [...rows];
+  }
   if (!query.last_name || !query.first_name) return [];
   return index.individuals.get(query.last_name)?.get(query.first_name) ?? [];
 }
@@ -130,6 +146,10 @@ function fieldScore(query: string, source: string): number {
   if (query === source) return 1;
   if (query.length <= 1 || source.length <= 1) return 0;
   return jaroWinkler(query, source);
+}
+
+function isInitial(value: string): boolean {
+  return value.length === 1 && value >= 'A' && value <= 'Z';
 }
 
 function surnameEvidence(query: string, queryVariants: readonly string[], source: string) {
@@ -159,21 +179,25 @@ function individualCandidates(
   queryLast: string,
   queryFirst: string,
   prefix: boolean,
+  split: ReturnType<typeof splitGivenName>,
 ): Candidate[] {
   const candidates: Candidate[] = [];
+  if (prefix) {
+    const fields = [...(queryLast ? ['last_name'] : []), ...(queryFirst ? ['first_name'] : [])];
+    for (const [last, firstNames] of index.individuals) {
+      if (!last.startsWith(queryLast)) continue;
+      for (const [first, rows] of firstNames) {
+        if (!first.startsWith(queryFirst)) continue;
+        for (const row of rows) candidates.push({ row, mode: 'prefix', fields });
+      }
+    }
+    return candidates;
+  }
+
   const queryVariants = queryLast.includes(' ')
     ? [queryLast, ...queryLast.split(' ')]
     : [queryLast];
   for (const [last, firstNames] of index.individuals) {
-    if (prefix) {
-      if (queryLast && !last.startsWith(queryLast)) continue;
-      for (const [first, rows] of firstNames) {
-        if (queryFirst && !first.startsWith(queryFirst)) continue;
-        const fields = [...(queryLast ? ['last_name'] : []), ...(queryFirst ? ['first_name'] : [])];
-        for (const row of rows) candidates.push({ row, mode: 'prefix', fields });
-      }
-      continue;
-    }
     if (!last) continue;
     const surname = surnameEvidence(queryLast, queryVariants, last);
     if (surname.score < threshold) continue;
@@ -181,18 +205,50 @@ function individualCandidates(
       if (!first) continue;
       const initial = first.length === 1 && queryFirst.length > 1 && queryFirst.startsWith(first);
       const firstScore = initial ? jaroWinkler(queryFirst, first) : fieldScore(queryFirst, first);
-      if (!initial && firstScore < threshold) continue;
-
       const mode = queryLast === last && queryFirst === first ? 'strict' : 'fuzzy';
-      const similarity = { last: surname.score, first: firstScore };
-      const fields = [surname.field, initial ? 'first_initial' : 'first_name'];
-      for (const row of rows) candidates.push({ row, mode, similarity, fields });
+      const baseline = initial || firstScore >= threshold;
+      const splitFirstScore = split ? fieldScore(split.first, first) : 0;
+      const matchFromMiddle = queryFirst.length > 1 && isInitial(first);
+      if (!baseline && splitFirstScore < threshold && !matchFromMiddle) continue;
+      if (mode === 'strict' || (splitFirstScore < threshold && !matchFromMiddle)) {
+        const similarity = { last: surname.score, first: firstScore };
+        const fields = [surname.field, initial ? 'first_initial' : 'first_name'];
+        for (const row of rows) candidates.push({ row, mode, similarity, fields });
+        continue;
+      }
+      for (const row of rows) {
+        const middle = normalizeName(row.middle_name ?? '', 'middle');
+        const splitScore =
+          split && splitFirstScore >= threshold && middle
+            ? Math.min(splitFirstScore, fieldScore(split.middle, middle))
+            : 0;
+        const middleScore =
+          matchFromMiddle && middle.length > 1 ? fieldScore(queryFirst, middle) : 0;
+        let score = firstScore;
+        let field = initial ? 'first_initial' : 'first_name';
+        if (splitScore >= threshold && splitScore > score) {
+          score = splitScore;
+          field = 'given_name_split';
+        }
+        if (middleScore >= threshold && middleScore > score) {
+          score = middleScore;
+          field = 'first_name_from_middle';
+        }
+        if (!initial && score < threshold) continue;
+        candidates.push({
+          row,
+          mode,
+          similarity: { last: surname.score, first: score },
+          fields: [surname.field, field],
+        });
+      }
     }
   }
   return candidates;
 }
 
-function entityCandidates(index: Index, query: string): Candidate[] {
+function entityCandidates(index: Index, query: string, supplied: string): Candidate[] {
+  const cutShort = new Set(fullWidthRows(index, supplied));
   const candidates: Candidate[] = [];
   const queryTokens = query.split(' ');
   for (const [name, rows] of index.entities) {
@@ -200,11 +256,15 @@ function entityCandidates(index: Index, query: string): Candidate[] {
     const tokens = new Set(name.split(' '));
     const contains = !exact && queryTokens.every((token) => tokens.has(token));
     const score = jaroWinkler(query, name);
-    if (!exact && !contains && (query.length <= 1 || name.length <= 1 || score < threshold))
-      continue;
-    const mode = exact ? 'strict' : 'fuzzy';
-    const fields = [contains ? 'name_tokens' : 'name'];
-    for (const row of rows) candidates.push({ row, mode, similarity: { name: score }, fields });
+    const similar =
+      exact || contains || (query.length > 1 && name.length > 1 && score >= threshold);
+    for (const row of rows) {
+      const truncated = !exact && cutShort.has(row);
+      if (!similar && !truncated) continue;
+      const mode = exact || truncated ? 'strict' : 'fuzzy';
+      const fields = [truncated ? 'name_truncated' : contains ? 'name_tokens' : 'name'];
+      candidates.push({ row, mode, similarity: { name: score }, fields });
+    }
   }
   return candidates;
 }
@@ -218,6 +278,7 @@ function similarityRank(candidate: Candidate): number {
 function compareActive(left: Candidate, right: Candidate): number {
   return (
     Number(right.mode === 'strict') - Number(left.mode === 'strict') ||
+    Number(right.fields[0] === 'name_tokens') - Number(left.fields[0] === 'name_tokens') ||
     similarityRank(right) - similarityRank(left) ||
     right.row.exclusion_date.localeCompare(left.row.exclusion_date) ||
     left.row.source_order - right.row.source_order ||
@@ -231,6 +292,21 @@ function corroborate<T>(query: T | undefined, source: T | null): Corroboration {
   return source === query ? 'match' : 'mismatch';
 }
 
+function corroborateMiddle(query: string | undefined, source: string | null) {
+  const normalizedSource = source && normalizeName(source, 'middle');
+  const comparison = corroborate(query, normalizedSource);
+  if (
+    comparison === 'mismatch' &&
+    query &&
+    normalizedSource &&
+    query[0] === normalizedSource[0] &&
+    (isInitial(query) || isInitial(normalizedSource))
+  ) {
+    return 'initial_match' as const;
+  }
+  return comparison;
+}
+
 function evidence(candidate: Candidate, query: NameParty, row: ActiveRow) {
   return {
     mode: candidate.mode,
@@ -238,10 +314,7 @@ function evidence(candidate: Candidate, query: NameParty, row: ActiveRow) {
     ...(candidate.mode !== 'prefix' && { similarity: candidate.similarity }),
     corroboration: {
       ...(query.kind === 'individual' && {
-        middle_name: corroborate(
-          query.middle_name,
-          row.middle_name && normalizeName(row.middle_name, 'middle'),
-        ),
+        middle_name: corroborateMiddle(query.middle_name, row.middle_name),
         birth_year: corroborate(query.birth_year, row.birth_year),
       }),
       state: corroborate(query.state, row.state),
@@ -258,7 +331,9 @@ export function screenName(
   now = new Date(),
 ) {
   const today = calendarDate(now);
-  const results = input.parties.slice(0, batchSize).map((party, index) => {
+  const results = input.parties.slice(0, batchSize).map((party, position) => {
+    const index = party.index ?? position;
+    const offset = party.offset ?? 0;
     const query = normalizeParty(party);
     const reason = refuseReason(party, query, piiRedacted);
     if (reason)
@@ -266,16 +341,28 @@ export function screenName(
 
     const names = nameIndex(snapshot);
     const prefix = query.match_mode === 'prefix';
+    const supplied = party.kind === 'entity' ? (party.name ?? '') : '';
     const candidates = (
       query.kind === 'entity'
-        ? entityCandidates(names.active, query.name ?? '')
-        : individualCandidates(names.active, query.last_name ?? '', query.first_name ?? '', prefix)
+        ? entityCandidates(names.active, query.name ?? '', supplied)
+        : individualCandidates(
+            names.active,
+            query.last_name ?? '',
+            query.first_name ?? '',
+            prefix,
+            !prefix && party.kind === 'individual' && party.first_name
+              ? splitGivenName(party.first_name)
+              : undefined,
+          )
     ).sort(compareActive);
 
     let nonStrictCount = 0;
-    const selected = candidates.filter(
-      (candidate) => candidate.mode === 'strict' || nonStrictCount++ < modeLimit,
-    );
+    const selected = candidates.filter((candidate) => {
+      if (candidate.mode === 'strict') return offset === 0;
+      const position = nonStrictCount++;
+      return position >= offset && position - offset < modeLimit;
+    });
+    const nextOffset = nonStrictCount - offset > modeLimit ? offset + modeLimit : null;
     const rows = new Map(
       snapshot
         .activeByRowIds(selected.map(({ row }) => row.row_id))
@@ -289,19 +376,32 @@ export function screenName(
     const reinstated = projectReinstatements(
       snapshot,
       snapshot.reinstatementsByRowIds(
-        strictRows(names.reinstatements, query).map((row) => row.row_id),
+        strictRows(names.reinstatements, query, supplied).map((row) => row.row_id),
       ),
     );
+    const notice = screeningNotice(
+      snapshot.metadata.list_as_of,
+      hits,
+      reinstated,
+      candidates.length,
+    );
+    const continuation =
+      nextOffset !== null
+        ? ` More ${prefix ? 'prefix' : 'fuzzy'} candidates matched. Resubmit this party with offset ${nextOffset} to continue.`
+        : hits.length === 0 && candidates.length > 0
+          ? ' There are no further candidates at this offset.'
+          : '';
     return {
       index,
       query,
       status: 'screened' as const,
       total: candidates.length,
       hits,
-      fuzzy_capped: !prefix && nonStrictCount > modeLimit,
-      ...(prefix && { prefix_capped: nonStrictCount > modeLimit }),
+      fuzzy_capped: !prefix && nextOffset !== null,
+      ...(prefix && { prefix_capped: nextOffset !== null }),
+      next_offset: nextOffset,
       reinstated,
-      notice: screeningNotice(snapshot.metadata.list_as_of, hits, reinstated),
+      notice: notice + continuation,
     };
   });
   return {
@@ -309,6 +409,6 @@ export function screenName(
     results,
     deferred: input.parties
       .slice(batchSize)
-      .map((party, index) => ({ index: index + batchSize, ...party })),
+      .map((party, position) => ({ ...party, index: party.index ?? position + batchSize })),
   };
 }

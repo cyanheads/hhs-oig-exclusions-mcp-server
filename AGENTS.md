@@ -16,6 +16,9 @@
 - `src/cli/mirror.ts` owns `init`, `refresh`, and `verify`. Use the same `OIG_MIRROR_DIR` and `OIG_REDACT_PII` for the operator CLI and the serving process.
 - Stdio serves completed snapshots. HTTP schedules refreshes once the mirror is ready. Run the first import separately for either transport.
 - Tool calls query local snapshots. Keep SSNs and EINs out of tool inputs and direct candidate verification to the official OIG Online Searchable Database.
+- The mirror is shared read-only reference data, opened once through `services/mirror/serving-mirror.ts`. Handlers read it inside `readSnapshot()`, which pins one edition per call; nothing outside the CLI writes it. `ctx.state` stays reserved for per-tenant data, and this server has none.
+- Redaction holds at two layers: import (`services/mirror/leie-csv.ts` never stores full DOB, street address, ZIP, or an individual's city) and projection (`services/leie/response.ts` withholds them again). Keep both.
+- Screening inputs identify people. `src/config/screening-privacy.ts` forces failed-call payload logging off and must stay the first import in `src/index.ts`; any new input field that can identify a person joins the `sanitization.setSensitiveFields` list there.
 
 ---
 
@@ -35,132 +38,161 @@
 
 ### Tool
 
+Trimmed from `src/mcp-server/tools/definitions/screen-identifier.tool.ts`:
+
 ```ts
 import { tool, z } from '@cyanheads/mcp-ts-core';
+import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
+import { getServerConfig } from '../../../config/server-config.js';
+import { screenIdentifier } from '../../../services/leie/screen-identifier.js';
+import { readSnapshot } from '../../../services/mirror/serving-mirror.js';
+import {
+  activeRecord,
+  editionFields,
+  formatResult,
+  localRead,
+  reinstatement,
+} from '../exclusion-schema.js';
+import { privateInput } from '../private-input.js';
 
-export const searchItems = tool('search_items', {
-  description: 'Search inventory items by query.',
-  annotations: { readOnlyHint: true },
-  input: z.object({
-    query: z.string().describe('Search terms'),
-    limit: z.number().int().min(1).max(100).default(10).describe('Max results (1–100)'),
-  }),
+const identifierType = z.enum(['npi', 'upin', 'exclusion_id']).describe('Identifier scheme.');
+const index = z.number().int().nonnegative().describe('Original zero-based roster position.');
+const item = z
+  .strictObject({ type: identifierType, value: z.string().describe('Identifier value.') })
+  .describe('One identifier to screen.');
+
+export const screenIdentifierTool = tool('oig_screen_identifier', {
+  description:
+    'Screen exact NPIs, UPINs, or previously returned exclusion IDs against active LEIE rows and retained reinstatement supplements. …',
+  // readOnly, idempotent, closed world: tools read only the local mirror.
+  annotations: localRead,
+  // A closed object that rejects unknown keys without echoing caller-supplied names.
+  input: privateInput(
+    {
+      identifiers: z
+        .array(
+          privateInput(
+            { ...item.shape, index: index.optional() },
+            'Supply only the identifier type, value, and optional index.',
+          ).describe('One identifier to screen.'),
+        )
+        .min(1)
+        .describe('Nonempty batch in caller order.'),
+    },
+    'Supply the identifiers array.',
+  ),
   output: z.object({
-    items: z.array(z.object({
-      id: z.string().describe('Item ID'),
-      name: z.string().describe('Item name'),
-    })).describe('Matching items'),
+    ...editionFields, // list_as_of, actions_through, snapshot_id, pii_redacted, freshness_notice
+    results: z
+      .array(
+        z
+          .object({
+            index,
+            identifier: z.string().describe('Normalized identifier.'),
+            type: identifierType,
+            status: z
+              .enum(['invalid', 'listed', 'reinstated', 'not_found'])
+              .describe('Outcome for this identifier.'),
+            exclusions: z.array(activeRecord).describe('Every matching active row.'),
+            reinstated: z.array(reinstatement).describe('Matching reinstatement records.'),
+            guidance: z.string().describe('Verification or recovery steps for this identifier.'),
+          })
+          .describe('One exact screening result.'),
+      )
+      .describe('Results in input order.'),
+    deferred: z
+      .array(
+        item
+          .extend({ index })
+          .describe('Identifier beyond the batch limit.'),
+      )
+      .describe('Inputs still to screen.'),
   }),
-  auth: ['inventory:read'],
-
-  async handler(input, ctx) {
-    const items = await findItems(input.query, input.limit);
-    ctx.log.info('Search completed', { query: input.query, count: items.length });
-    return { items };
-  },
-
-  // format() populates content[] — the markdown twin of structuredContent.
-  // Different clients read different surfaces (Claude Code → structuredContent,
-  // Claude Desktop → content[]); both must carry the same data.
-  // Enforced at lint time: every field in `output` must appear in the rendered text.
-  format: (result) => [{
-    type: 'text',
-    text: result.items.map(i => `**${i.id}**: ${i.name}`).join('\n'),
-  }],
-});
-```
-
-### Resource
-
-```ts
-import { resource, z } from '@cyanheads/mcp-ts-core';
-import { notFound } from '@cyanheads/mcp-ts-core/errors';
-
-export const itemData = resource('inventory://{itemId}', {
-  description: 'Fetch an inventory item by ID.',
-  params: z.object({ itemId: z.string().describe('Item identifier') }),
-  auth: ['inventory:read'],
-  async handler(params, ctx) {
-    const item = await ctx.state.get(`item/${params.itemId}`);
-    if (!item) throw notFound(`Item ${params.itemId} not found`, { itemId: params.itemId });
-    return item;
-  },
-});
-```
-
-### Prompt
-
-```ts
-import { prompt, z } from '@cyanheads/mcp-ts-core';
-
-export const reviewCode = prompt('review_code', {
-  description: 'Review code for issues and best practices.',
-  args: z.object({
-    code: z.string().describe('Code to review'),
-    language: z.string().optional().describe('Programming language'),
-  }),
-  generate: (args) => [
-    { role: 'user', content: { type: 'text', text: `Review this ${args.language ?? ''} code:\n${args.code}` } },
+  errors: [
+    {
+      reason: 'mirror_not_ready',
+      code: JsonRpcErrorCode.ServiceUnavailable,
+      thrownBy: 'service',
+      when: 'The mirror has no completed import.',
+      recovery: 'Check oig_list_reference with topic mirror_status and retry after initialization.',
+    },
   ],
+  handler(input) {
+    // One read transaction pins the edition; the service projects rows for the redaction mode.
+    return readSnapshot((snapshot) =>
+      screenIdentifier(snapshot, input, getServerConfig().redactPii),
+    );
+  },
+  // format() populates content[]. Different clients read different surfaces (Claude Code →
+  // structuredContent, Claude Desktop → content[]); formatResult serializes the whole result,
+  // so both carry the same data, including heterogeneous roster rows.
+  format: formatResult,
 });
 ```
+
+The SDK serves the root `skills/hhs-oig-exclusions-guide/SKILL.md` as an MCP resource through `createApp({ skills: 'skills' })`. Use the `add-skill` framework skill when changing its delivery.
 
 ### Server config
 
 ```ts
-// src/config/server-config.ts — lazy-parsed, separate from framework config
-import { z } from '@cyanheads/mcp-ts-core';
-import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
-
-const ServerConfigSchema = z.object({
-  apiKey: z.string().describe('External API key'),
-  maxResults: z.coerce.number().default(100),
-  verboseLogging: z.stringbool().default(false).describe('Enable verbose logging'),
+// src/config/server-config.ts — read from each process's own environment, so the mirror CLI
+// and the server resolve the same directory and mode when they share both variables.
+const settings = z.object({
+  mirrorDir: z.string().optional(),
+  redactPii: z.stringbool().default(true),
 });
 
-let _config: z.infer<typeof ServerConfigSchema> | undefined;
-export function getServerConfig() {
-  _config ??= parseEnvConfig(ServerConfigSchema, {
-    apiKey: 'MY_API_KEY',
-    maxResults: 'MY_MAX_RESULTS',
-    verboseLogging: 'MY_VERBOSE_LOGGING',
-  });
-  return _config;
+export function getServerConfig(env = process.env): ServerConfig {
+  const config = parseEnvConfig(
+    settings,
+    { mirrorDir: 'OIG_MIRROR_DIR', redactPii: 'OIG_REDACT_PII' },
+    env,
+  );
+  return {
+    mirrorDir: resolve(
+      config.mirrorDir ?? join(cacheDirectory(env), 'hhs-oig-exclusions-mcp-server'),
+    ),
+    redactPii: config.redactPii,
+  };
 }
 ```
 
-`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`MY_API_KEY`) not the path (`apiKey`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
+`parseEnvConfig` maps Zod schema paths → env var names so errors name the variable (`OIG_MIRROR_DIR`) not the path (`mirrorDir`). Throws `ConfigurationError`, which the framework prints as a clean startup banner when the call runs in `setup()`; a call at import, such as a module-scope `disabledTool()` gate, exits on the raw stack instead.
 
-For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables.
+For env booleans use `z.stringbool()`, never `z.coerce.boolean()` — `Boolean("false")` is `true`, so a coerced flag can't be disabled through the environment. `z.stringbool()` parses `true/false`, `1/0`, `yes/no`, `on/off`, `y/n`, and `enabled/disabled` (any case) and rejects anything else, so `=false` actually disables. `OIG_REDACT_PII` follows the same rule with a default of `true`: a false value selects the full-detail mirror, and an unrecognized value stops the server and the mirror CLI with an error naming the variable. `setup()` reads the config so a bad value fails at startup. `server.json`, `manifest.json`, and both plugin manifests describe it the same way.
 
 ### Server identity and instructions
 
-`createApp()` accepts optional identity fields forwarded to the SDK's `initialize` response and the server manifest (`/.well-known/mcp.json`):
+`createApp()` forwards identity fields to the SDK's `initialize` response and the server manifest (`/.well-known/mcp.json`). The call in `src/index.ts`:
 
 ```ts
 await createApp({
-  name: 'my-mcp-server',
-  title: 'My Server',                         // human-readable display name
-  websiteUrl: 'https://github.com/owner/repo', // canonical homepage URL
-  description: 'One-line description.',        // wins over MCP_SERVER_DESCRIPTION
-  icons: [{ src: 'https://example.com/icon.png', sizes: ['48x48'], mimeType: 'image/png' }],
-  instructions: 'Use shortcut alpha for the most common case.', // session-level context
+  name: 'hhs-oig-exclusions-mcp-server',
+  title: 'hhs-oig-exclusions-mcp-server',
+  // Verification, clearance, and tool-routing guidance; full text in src/index.ts.
+  instructions: 'Screen whole names, including aliases and former names in separate entries, …',
+  tools: [screenNameTool, screenIdentifierTool, searchExclusionsTool, listReferenceTool],
+  sessionMode: 'stateless',
+  async setup(core) {
+    if (core.config.mcpTransportType === 'http') stopRefresh = await scheduleRefresh();
+  },
+  async teardown() {
+    try {
+      await stopRefresh?.();
+    } finally {
+      await closeServingMirror();
+    }
+  },
 });
 ```
+
+`name` and `title` are both the unscoped package name; `lint:packaging` enforces the pair. The description is never repeated here: the framework serves the one in `package.json`.
 
 `instructions` is optional server-level orientation, sent on every `initialize` as session-level context. Use it for deployment guidance (connection aliases, regional notes, scope hints) instead of repeating the same context across tool descriptions. Client adoption is uneven, but there's no downside when set.
 
 ### Session posture and shutdown
 
-Two more `createApp()` options shape how the server runs rather than how it presents itself:
-
-```ts
-await createApp({
-  sessionMode: 'stateless',          // or { default: 'stateful', require: 'stateful' }
-  setup(core) { startMyWatcher(core.config); },
-  async teardown() { await stopMyWatcher(); },
-});
-```
+`sessionMode`, `setup`, and `teardown` in the call above shape how the server runs rather than how it presents itself. Here `setup` schedules the daily mirror refresh only under HTTP, and `teardown` stops it before closing the shared SQLite reader.
 
 `sessionMode` declares the HTTP session posture in `src/` instead of leaving it to a deployment's `MCP_SESSION_MODE`, which still wins whenever it carries a meaningful value (an empty string and an unsubstituted `${…}` placeholder read as unset and fall through to the option). Add `require: 'stateful'` when a tool asks the caller for input mid-handler via `ctx.requestInput`: startup then fails with a `ConfigurationError` rather than serving a mode in which a 2025-era client can never answer the prompt. Stdio is never refused.
 
@@ -175,12 +207,8 @@ Handlers receive a unified `ctx` object. Key properties:
 | Property | Description |
 |:---------|:------------|
 | `ctx.log` | Request-scoped logger — `.debug()`, `.info()`, `.notice()`, `.warning()`, `.error()`. Auto-correlates requestId, traceId, tenantId. Dual-sink: Pino **and** `notifications/message` to the client, so treat it as client-visible. |
-| `ctx.state` | Tenant-scoped KV — `.get(key)`, `.set(key, value, { ttl? })`, `.delete(key)`, `.getMany(keys)`, `.list(prefix, { cursor, limit })`. Accepts any JSON-serializable value; reads return its JSON form (a `Date` comes back as an ISO string). |
-| `ctx.requestInput` | Suspend and ask the caller for more input — `return ctx.requestInput({ inputRequests: { key: inputRequired.elicit({ message, requestedSchema }) } })`. Never returns; the handler is re-entered with the answers. Always present. |
-| `ctx.inputs` | The request's responses — `.accepted(key, schema)`, `.view(key)`, `.state()`, `.dropped` — limited to what the client declared (`elicitation` and its form/url modes, `sampling`, `roots`). Client-supplied: a consent gate trusts only a `ctx.state` record it stored when it asked, bound to the operation, caller, and target (see the `api-context` skill). |
-| `ctx.clientCapabilities` | What the client declared for this request, `undefined` when no view exists. Decides whether to ask for optional context (e.g. roots); never a reason to skip a consent prompt. |
-| `ctx.enrich` | Success-path agent context (empty-result notices, query echo, pagination totals) — `ctx.enrich(...)` or `.notice()` / `.total()` / `.echo()` / `.truncated()`. Reaches `structuredContent` and `content[]`; lands only when the definition declares an `enrichment` block (no-op otherwise). |
-| `ctx.content` | Non-text content blocks — `.image(data, mimeType)`, `.audio(data, mimeType)`, or `ctx.content(block)` for a raw block. Prepended to `content[]` after `format()`; never enters `structuredContent`. |
+| `ctx.state` | Tenant-scoped KV — `.get(key)`, `.set(key, value, { ttl? })`, `.delete(key)`, `.getMany(keys)`, `.list(prefix, { cursor, limit })`. Accepts any JSON-serializable value; reads return its JSON form (a `Date` comes back as an ISO string). Unused here; see § LEIE mirror. |
+| `ctx.enrich` | Success-path agent context (empty-result notices, query echo, pagination totals) — `ctx.enrich(...)` or `.notice()` / `.total()` / `.echo()` / `.truncated()`. Reaches `structuredContent` and `content[]`; lands only when the definition declares an `enrichment` block (no-op otherwise). `oig_search_exclusions` reports its visible-row `totalCount` this way. |
 | `ctx.signal` | `AbortSignal` for cancellation. |
 | `ctx.requestId` | Request ID — the one every log record of the call carries and its error envelope returns as `data.requestId`. |
 | `ctx.tenantId` | Tenant ID from JWT; `'default'` for stdio or HTTP with auth off. |
@@ -245,8 +273,11 @@ src/
     leie/                               # Screening, discovery, and reference data
     mirror/                             # OIG ingestion and SQLite snapshots
   mcp-server/
-    tools/definitions/                  # Four read-only tools
-tests/                                  # Screening, mirror, and transport tests
+    tools/
+      definitions/                      # Four read-only tools
+      exclusion-schema.ts               # Shared edition, record, and authority schemas; formatResult
+      private-input.ts                  # Closed inputs that reject unknown keys without echoing them
+tests/                                  # Screening contract, mirror refresh, and stdio privacy tests
 ```
 
 ---
@@ -420,6 +451,8 @@ import { getMyService } from '@/services/my-domain/my-service.js';
 - [ ] If wrapping external API: normalization and `format()` preserve uncertainty; do not fabricate facts from missing upstream data
 - [ ] If wrapping external API: tests include at least one sparse payload case with omitted upstream fields
 - [ ] Registered in `createApp()` arrays (directly or via barrel exports)
+- [ ] New tool inputs go through `privateInput()`, and any field that can identify a person is added to `sanitization.setSensitiveFields` in `src/index.ts`
+- [ ] Personal fields stay redacted at import (`services/mirror/leie-csv.ts`) and again at projection (`services/leie/response.ts`)
 - [ ] Tests use `createMockContext()` from `@cyanheads/mcp-ts-core/testing`
 - [ ] `plugin.json` + `mcp.json` (Agent Plugins 1.0.0 — read by Codex, Cursor, GitHub Copilot, VS Code, Kiro) populated — `plugin.json` `name` = the unscoped repo name (lowercase `a-z`, `0-9`, `-`, `.` only); `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords` from `package.json`; no other top-level field, `extensions` included. `mcp.json` holds one `"type": "stdio"` entry keyed by the unscoped name, `npx -y <full package name>`, and the same fixed `env` as `.codex-plugin/mcp.json`. Neither file carries a user-supplied variable (no `""`, no `${…}` besides `${PLUGIN_ROOT}`/`${PLUGIN_DATA}`): keys reach Codex through `.codex-plugin/mcp.json` `env_vars`, which works only while `.codex-plugin/plugin.json` keeps `"mcpServers": "./.codex-plugin/mcp.json"`
 - [ ] `.codex-plugin/plugin.json` populated — `name`, `version`, `description`, `repository`, `license` from `package.json`; `interface.displayName` = the unscoped repo name (never the npm scope — `lint:packaging` enforces this); `interface.shortDescription` from `package.json` description

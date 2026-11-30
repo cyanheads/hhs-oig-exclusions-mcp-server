@@ -14,7 +14,7 @@ import { openMirrorStore } from '../../src/services/mirror/mirror-store.js';
 import { refreshMirror } from '../../src/services/mirror/refresh-mirror.js';
 import { closeServingMirror } from '../../src/services/mirror/serving-mirror.js';
 import { openSqlite } from '../../src/services/mirror/sqlite.js';
-import { activeUrl, address, csv, npi, person } from '../helpers/synthetic-leie.js';
+import { activeUrl, additionUrl, address, csv, npi, person } from '../helpers/synthetic-leie.js';
 
 const octoberUrl = 'https://oig.hhs.gov/exclusions/downloadables/2026/2610rein.csv';
 const novemberUrl = 'https://oig.hhs.gov/exclusions/downloadables/2026/2611rein.csv';
@@ -23,7 +23,7 @@ const modified = 'Sun, 06 Dec 2026 00:00:00 GMT';
 const personExclusionId = 'e7df1f4c3107374c';
 const signal = new AbortController().signal;
 
-function syntheticFeed() {
+function syntheticFeed(withAdditions = false) {
   let octListed = true;
   const firstEdition = [person, person, { ...person, ADDRESS: 'DIFFERENT SYNTHETIC STREET' }];
   const sources = new Map([
@@ -37,15 +37,21 @@ function syntheticFeed() {
     ],
     [novemberUrl, { body: csv([{ ...person, REINDATE: '20261106' }]), etag: '"nov1"' }],
   ]);
+  const novemberAddition = additionUrl('2026-11');
+  if (withAdditions) sources.set(novemberAddition, { body: csv([person]), etag: '"addition1"' });
   function respond(input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) {
     expect(init?.redirect).toBe('manual');
     if (input === manifestUrl) {
       return new Response(`<h3>12-06-2026</h3><p>Last Update</p>
         <a href="${activeUrl}">11-2026 Updated LEIE Database</a>
         ${octListed ? `<li>10-2026 Reinstatements <a href="${octoberUrl}">Download</a></li>` : ''}
-        <li>11-2026 Reinstatements <a href="${novemberUrl}">Download</a></li>`);
+        <li>11-2026 Reinstatements <a href="${novemberUrl}">Download</a></li>
+        ${withAdditions ? `<li>11-2026 Exclusions <a href="${novemberAddition}">Download</a></li>` : ''}`);
     }
-    if (typeof input !== 'string' || ![activeUrl, octoberUrl, novemberUrl].includes(input)) {
+    if (
+      typeof input !== 'string' ||
+      ![activeUrl, octoberUrl, novemberUrl, novemberAddition].includes(input)
+    ) {
       throw new Error(`Unexpected synthetic download: ${String(input)}`);
     }
     const source = sources.get(input);
@@ -488,6 +494,7 @@ describe('LEIE generation refresh', () => {
           writer.publish({
             metadata,
             active: { kind: 'replace', rows: replacement.rows },
+            additions: [],
             supplements: original.supplements.map((month) => ({
               metadata: month,
               source: { kind: 'reuse' },
@@ -683,7 +690,7 @@ describe('LEIE generation refresh', () => {
       stdout: '',
       stderr: expect.stringMatching(/^mirror_uninitialized:/),
     });
-    syntheticFeed();
+    syntheticFeed(true);
     const original = await update('init');
     const verified = cli('verify');
     expect(verified).toMatchObject({ status: 0, stderr: '' });
@@ -696,6 +703,7 @@ describe('LEIE generation refresh', () => {
       active_row_count: 2,
       reinstatement_row_count: 2,
       supplement_month_count: 2,
+      addition_month_count: 1,
     });
 
     const db = await openSqlite(join(mirrorDir, 'redacted.sqlite'));

@@ -15,7 +15,7 @@ import {
 
 /** Structurally valid identifier batch. Value validation is per item. */
 export interface IdentifierScreenInput {
-  identifiers: readonly { type: IdentifierType; value: string }[];
+  identifiers: readonly { type: IdentifierType; value: string; index?: number | undefined }[];
 }
 
 const batchSize = 100;
@@ -33,9 +33,9 @@ export function screenIdentifier(
   now = new Date(),
 ) {
   const today = calendarDate(now);
-  const results = input.identifiers.slice(0, batchSize).map(({ type, value }, index) => {
+  const results = input.identifiers.slice(0, batchSize).map(({ type, value, index }, position) => {
     const identifier = normalizeIdentifier(type, value);
-    const base = { index, identifier, type };
+    const base = { index: index ?? position, identifier, type };
     if (!validIdentifier(type, identifier)) {
       return {
         ...base,
@@ -66,6 +66,6 @@ export function screenIdentifier(
     results,
     deferred: input.identifiers
       .slice(batchSize)
-      .map((item, index) => ({ index: index + batchSize, ...item })),
+      .map((item, position) => ({ ...item, index: item.index ?? position + batchSize })),
   };
 }

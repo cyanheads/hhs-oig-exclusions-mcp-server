@@ -3,7 +3,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
 import { parse } from 'csv-parse';
-import { exclusionId } from './exclusion-id.js';
+import { exclusionGroupKey, exclusionId } from './exclusion-id.js';
 import { calendarDate } from './leie-date.js';
 import type { ActiveRow, ReinstatementRow } from './mirror-types.js';
 import { RefreshError } from './refresh-error.js';
@@ -109,19 +109,50 @@ export function parseLeieCsv(
   bytes: Uint8Array,
   options: ImportOptions & { month: string },
 ): Promise<ParsedCsv<ReinstatementRow>>;
-export async function parseLeieCsv(
+export function parseLeieCsv(
   bytes: Uint8Array,
   options: ImportOptions & { month?: string },
 ): Promise<ParsedCsv<ActiveRow>> {
+  return readCsv(bytes, options.signal, Boolean(options.month), (fields, ordinal) =>
+    project(fields, ordinal, options.redactPii, options.month),
+  );
+}
+
+/** Parse only evidence required to attribute active records, dropping all profile fields. */
+export function parseAdditionCsv(
+  bytes: Uint8Array,
+  signal: AbortSignal,
+): Promise<ParsedCsv<{ group_key: string }>> {
+  return readCsv(bytes, signal, true, (fields) => {
+    const [last = '', first = '', middle = '', business = ''] = fields;
+    const [, , , , , , , , , , , , , code = '', excluded = '', reinstated = ''] = fields;
+    if (
+      Boolean(last || first || middle) === Boolean(business) ||
+      !code ||
+      !date(excluded) ||
+      nonzero(reinstated)
+    ) {
+      throw new RefreshError('invalid_csv');
+    }
+    return { group_key: exclusionGroupKey([last, first, middle, business, code, excluded]) };
+  });
+}
+
+async function readCsv<T>(
+  bytes: Uint8Array,
+  signal: AbortSignal,
+  allowEmpty: boolean,
+  select: (fields: string[], ordinal: number) => Omit<T, 'row_id'>,
+): Promise<ParsedCsv<T>> {
   if (!isUtf8(bytes)) throw new RefreshError('invalid_csv');
   const seen = new Set<string>();
-  const rows: ParsedCsv<ActiveRow>['rows'] = [];
+  const rows: ParsedCsv<T>['rows'] = [];
   let rawCount = 0;
   let headerRead = false;
   const input = Readable.from(
     (function* () {
       for (let offset = 0; offset < bytes.length; offset += 64 * 1024) {
-        options.signal.throwIfAborted();
+        signal.throwIfAborted();
         yield bytes.subarray(offset, offset + 64 * 1024);
       }
     })(),
@@ -129,7 +160,7 @@ export async function parseLeieCsv(
   const parser = parse({ bom: true, skip_empty_lines: true });
   try {
     for await (const raw of input.pipe(parser) as AsyncIterable<string[]>) {
-      options.signal.throwIfAborted();
+      signal.throwIfAborted();
       if (!headerRead) {
         if (raw.join(',') !== header || raw.length !== 18) throw new RefreshError('invalid_csv');
         headerRead = true;
@@ -140,15 +171,15 @@ export async function parseLeieCsv(
       const key = JSON.stringify(fields);
       if (seen.has(key)) continue;
       seen.add(key);
-      rows.push(project(fields, rawCount, options.redactPii, options.month));
+      rows.push(select(fields, rawCount));
     }
   } catch {
-    options.signal.throwIfAborted();
+    signal.throwIfAborted();
     throw new RefreshError('invalid_csv');
   } finally {
     input.destroy();
     parser.destroy();
   }
-  if (!headerRead || (!options.month && rawCount === 0)) throw new RefreshError('invalid_csv');
+  if (!headerRead || (!allowEmpty && rawCount === 0)) throw new RefreshError('invalid_csv');
   return { rows, rawCount, digest: createHash('sha256').update(bytes).digest('hex') };
 }

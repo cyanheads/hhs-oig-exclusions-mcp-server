@@ -35,13 +35,13 @@ const rowColumns = {
   zip: 'TEXT',
   waiver_date: 'TEXT',
   waiver_state: 'TEXT',
-} satisfies Record<keyof ActiveRow, string>;
+} satisfies Record<keyof Omit<ActiveRow, 'added_in'>, string>;
 
 const reinstatementColumns = {
   ...rowColumns,
   reinstatement_date: 'TEXT NOT NULL',
   supplement_month: 'TEXT NOT NULL REFERENCES supplement_months(month) ON DELETE CASCADE',
-} satisfies Record<keyof ReinstatementRow, string>;
+} satisfies Record<keyof Omit<ReinstatementRow, 'added_in'>, string>;
 
 const snapshotColumns = {
   snapshot_id: 'TEXT NOT NULL',
@@ -89,7 +89,22 @@ export function normalizeDiscovery(value: string): string {
   return value.trim().toLowerCase();
 }
 
-const schemaVersion = 1;
+const schemaVersion = 2;
+
+function addAttributionSchema(db: Sqlite): void {
+  db.exec(`
+    CREATE TABLE addition_months (${definitions(supplementColumns)}) STRICT;
+    CREATE TABLE addition_groups (
+      month TEXT NOT NULL REFERENCES addition_months(month) ON DELETE CASCADE,
+      group_key TEXT NOT NULL,
+      occurrences INTEGER NOT NULL CHECK (occurrences > 0),
+      PRIMARY KEY (month, group_key)
+    ) STRICT;
+    ALTER TABLE active ADD COLUMN added_in TEXT;
+    CREATE INDEX active_added_in ON active(added_in, ${ACTIVE_ORDER}) WHERE added_in IS NOT NULL;
+    PRAGMA user_version = ${schemaVersion};
+  `);
+}
 
 function definitions(columns: Record<string, string>): string {
   return Object.entries(columns)
@@ -102,14 +117,21 @@ export function ensureSchema(db: Sqlite): void {
   const schemaVersionQuery = db.statement<{ user_version: number }>('PRAGMA user_version');
   const detectedVersion = schemaVersionQuery.get()?.user_version;
   if (detectedVersion === schemaVersion) return;
-  if (detectedVersion !== 0) {
+  if (detectedVersion !== 0 && detectedVersion !== 1) {
     throw new MirrorStoreError('invalid_snapshot', 'The LEIE database schema is unsupported.');
   }
 
-  db.exec('PRAGMA journal_mode = WAL');
+  if (detectedVersion === 0) db.exec('PRAGMA journal_mode = WAL');
   db.transaction('write', () => {
     // Another process may have initialized the schema while this connection waited.
-    if (schemaVersionQuery.get()?.user_version === schemaVersion) return;
+    const lockedVersion = schemaVersionQuery.get()?.user_version;
+    if (lockedVersion === schemaVersion) return;
+    if (lockedVersion === 1) {
+      addAttributionSchema(db);
+      return;
+    }
+    if (lockedVersion !== 0)
+      throw new MirrorStoreError('invalid_snapshot', 'The LEIE database schema is unsupported.');
     db.exec(`
       CREATE TABLE active (
         ${definitions(rowColumns)},
@@ -141,7 +163,7 @@ export function ensureSchema(db: Sqlite): void {
       CREATE INDEX reinstatements_npi ON reinstatements(npi, ${REINSTATEMENT_ORDER}) WHERE npi IS NOT NULL;
       CREATE INDEX reinstatements_upin ON reinstatements(upin, ${REINSTATEMENT_ORDER}) WHERE upin IS NOT NULL;
       CREATE INDEX reinstatements_exclusion_id ON reinstatements(exclusion_id, ${REINSTATEMENT_ORDER});
-      PRAGMA user_version = ${schemaVersion};
     `);
+    addAttributionSchema(db);
   });
 }

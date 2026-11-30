@@ -17,6 +17,12 @@ import {
 import { privateInput } from '../private-input.js';
 
 const identifierType = z.enum(['npi', 'upin', 'exclusion_id']).describe('Identifier scheme.');
+const index = z
+  .number()
+  .int()
+  .nonnegative()
+  .describe('Original zero-based roster position. Defaults to the current input position.');
+const unexpectedIdentifierFields = 'Supply only the identifier type, value, and optional index.';
 const item = z
   .strictObject(
     {
@@ -27,21 +33,22 @@ const item = z
           '10-digit NPI with a valid CMS check digit, five- or six-character alphanumeric UPIN, or a 16-digit hexadecimal exclusion_id previously returned by screening or discovery.',
         ),
     },
-    { error: 'Supply only the identifier type and value.' },
+    { error: unexpectedIdentifierFields },
   )
   .describe('One identifier to screen.');
 
 export const screenIdentifierTool = tool('oig_screen_identifier', {
   description:
-    'Screen exact NPIs, UPINs, or previously returned exclusion IDs against active LEIE rows and retained reinstatement supplements. Resubmit identifiers deferred beyond the first 100. If a held exclusion ID stops resolving, rescreen by name with oig_screen_name.',
+    'Screen exact NPIs, UPINs, or previously returned exclusion IDs against active LEIE rows and retained reinstatement supplements. Resubmit identifiers deferred beyond the first 100 unchanged. If a held exclusion ID stops resolving, rescreen by name with oig_screen_name.',
   annotations: localRead,
   input: privateInput(
     {
       identifiers: z
         .array(
-          privateInput(item.shape, 'Supply only the identifier type and value.').describe(
-            'One identifier to screen.',
-          ),
+          privateInput(
+            { ...item.shape, index: index.optional() },
+            unexpectedIdentifierFields,
+          ).describe('One identifier to screen.'),
         )
         .min(1)
         .describe('Nonempty batch in caller order.'),
@@ -54,7 +61,7 @@ export const screenIdentifierTool = tool('oig_screen_identifier', {
       .array(
         z
           .object({
-            index: z.number().int().describe('Zero-based input position.'),
+            index,
             identifier: z.string().describe('Normalized identifier.'),
             type: identifierType,
             status: z
@@ -70,11 +77,7 @@ export const screenIdentifierTool = tool('oig_screen_identifier', {
       )
       .describe('Results in input order.'),
     deferred: z
-      .array(
-        item
-          .extend({ index: z.number().int().describe('Original input position.') })
-          .describe('Identifier beyond the batch limit.'),
-      )
+      .array(item.extend({ index }).describe('Identifier beyond the batch limit.'))
       .describe('Inputs still to screen.'),
   }),
   errors: [
