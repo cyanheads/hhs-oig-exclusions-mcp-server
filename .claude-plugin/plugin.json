@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-plugin-manifest.json",
   "name": "hhs-oig-exclusions-mcp-server",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Screen providers and businesses against HHS OIG exclusions by name, NPI, or UPIN via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",
