@@ -5,15 +5,12 @@
 
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
+import { z } from '@cyanheads/mcp-ts-core';
 import { parseEnvConfig } from '@cyanheads/mcp-ts-core/config';
-import { z } from 'zod';
 
 const settings = z.object({
   mirrorDir: z.string().optional(),
-  redactPii: z
-    .string()
-    .optional()
-    .transform((value) => value?.trim().toLowerCase() !== 'false'),
+  redactPii: z.stringbool().default(true),
 });
 
 export interface ServerConfig {
