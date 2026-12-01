@@ -5,12 +5,13 @@
 
 import { serviceUnavailable } from '@cyanheads/mcp-ts-core/errors';
 import { normalizeDiscovery } from '../mirror/mirror-schema.js';
-import type { RefreshStatus, SnapshotReader } from '../mirror/mirror-types.js';
+import type { Dataset, RefreshStatus, SnapshotReader } from '../mirror/mirror-types.js';
 import {
   activeUrl,
   advisoryUrl,
   authorityCatalog,
   downloadsUrl,
+  exclusionType,
   faqUrl,
   quickTipsUrl,
   verificationUrl,
@@ -55,9 +56,27 @@ function refreshDetails(status?: RefreshStatus) {
   };
 }
 
+function requireSnapshot(snapshot: SnapshotReader | undefined): SnapshotReader {
+  if (snapshot) return snapshot;
+  throw serviceUnavailable(
+    'The first LEIE import is incomplete. Check oig_list_reference with topic mirror_status and retry after initialization.',
+    { reason: 'mirror_not_ready' },
+  );
+}
+
 /** Return the selected reference topic, attaching only committed coverage metadata. */
 export function listReference(
-  { topic, category_prefix }: { topic: ReferenceTopic; category_prefix?: string | undefined },
+  {
+    topic,
+    category_prefix,
+    category_query,
+    dataset = 'active',
+  }: {
+    topic: ReferenceTopic;
+    category_prefix?: string | undefined;
+    category_query?: string | undefined;
+    dataset?: Dataset | undefined;
+  },
   snapshot: SnapshotReader | undefined,
   piiRedacted: boolean,
   now = new Date(),
@@ -71,23 +90,32 @@ export function listReference(
       return {
         ...metadata,
         topic,
-        exclusion_types: authorityCatalog(snapshot?.exclusionTypes() ?? []),
+        exclusion_types:
+          dataset === 'reinstatements'
+            ? requireSnapshot(snapshot)
+                .exclusionTypes(dataset)
+                .map((code) => exclusionType(code))
+            : authorityCatalog(snapshot?.exclusionTypes() ?? []),
       };
     case 'categories': {
-      if (!snapshot) {
-        throw serviceUnavailable(
-          'The first LEIE import is incomplete. Check oig_list_reference with topic mirror_status and retry after initialization.',
-          { reason: 'mirror_not_ready' },
-        );
-      }
+      const published = requireSnapshot(snapshot).categories(dataset);
       const prefix = normalizeDiscovery(category_prefix ?? '');
-      const categories = snapshot.categories();
+      const query = normalizeDiscovery(category_query ?? '');
+      if (!prefix && !query) return { ...metadata, topic, categories: published };
+      const categories = published.filter(({ label }) => {
+        const key = normalizeDiscovery(label);
+        return key.startsWith(prefix) && key.includes(query);
+      });
+      if (categories.length > 0) return { ...metadata, topic, categories };
+      const filters = [
+        ...(prefix ? [`category_prefix ${JSON.stringify(category_prefix?.trim())}`] : []),
+        ...(query ? [`category_query ${JSON.stringify(category_query?.trim())}`] : []),
+      ];
       return {
         ...metadata,
         topic,
-        categories: prefix
-          ? categories.filter(({ label }) => normalizeDiscovery(label).startsWith(prefix))
-          : categories,
+        categories,
+        notice: `No category labels matched the supplied filters (${filters.join(', ')}). Broaden or omit the filters to review available labels.`,
       };
     }
     case 'reinstatement_and_waiver':

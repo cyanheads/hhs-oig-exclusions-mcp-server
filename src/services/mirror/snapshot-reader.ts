@@ -24,6 +24,7 @@ import type {
   MirrorStatus,
   NameRow,
   RefreshStatus,
+  ReinstatementFilters,
   ReinstatementRow,
   SnapshotMetadata,
   SnapshotReader,
@@ -74,7 +75,11 @@ export function readStatus(db: Sqlite): MirrorStatus {
   };
 }
 
-function search(db: Sqlite, filters: DiscoveryFilters, page: DiscoveryPage): DiscoveryRows {
+function search(
+  db: Sqlite,
+  filters: DiscoveryFilters,
+  page: DiscoveryPage,
+): DiscoveryRows<ActiveRow> {
   const predicates: string[] = [];
   const values: BindValue[] = [];
   if (filters.added_in !== undefined) {
@@ -107,26 +112,115 @@ function search(db: Sqlite, filters: DiscoveryFilters, page: DiscoveryPage): Dis
     values.push(filters.excluded_through);
   }
 
+  return readDiscoveryPage<ActiveRow>(
+    db,
+    'active',
+    activeColumns,
+    ACTIVE_ORDER,
+    predicates,
+    values,
+    page,
+  );
+}
+
+function categories(db: Sqlite, dataset: Dataset): CategoryCount[] {
+  return db
+    .statement<CategoryCount>(`
+    SELECT 'general' AS column, general AS label, count(*) AS row_count FROM ${dataset} GROUP BY general
+    UNION ALL
+    SELECT 'specialty' AS column, specialty AS label, count(*) AS row_count
+    FROM ${dataset} WHERE specialty IS NOT NULL GROUP BY specialty
+    ORDER BY column, label
+  `)
+    .all();
+}
+
+function exclusionTypes(db: Sqlite, dataset: Dataset): string[] {
+  return db
+    .statement<{ exclusion_type: string }>(
+      `SELECT DISTINCT exclusion_type FROM ${dataset} ORDER BY exclusion_type`,
+    )
+    .all()
+    .map(({ exclusion_type }) => exclusion_type);
+}
+
+function searchReinstatements(db: Sqlite, filters: ReinstatementFilters, page: DiscoveryPage) {
+  const predicates: string[] = [];
+  const values: BindValue[] = [];
+  const equalities = {
+    supplement_month: filters.supplement_month,
+    state: filters.state,
+    kind: filters.kind,
+  };
+  for (const [field, value] of Object.entries(equalities)) {
+    if (value === undefined) continue;
+    predicates.push(`${field} = ?`);
+    values.push(value);
+  }
+  if (filters.reinstated_from !== undefined) {
+    predicates.push('reinstatement_date >= ?');
+    values.push(filters.reinstated_from);
+  }
+  if (filters.reinstated_through !== undefined) {
+    predicates.push('reinstatement_date <= ?');
+    values.push(filters.reinstated_through);
+  }
+  /** Retained rows have no normalized columns. Bind the matching published spellings to preserve Unicode matching. */
+  if (filters.category !== undefined) {
+    const labels = categories(db, 'reinstatements')
+      .map(({ label }) => label)
+      .filter((label) => normalizeDiscovery(label) === filters.category);
+    const set = 'SELECT value FROM json_each(?)';
+    predicates.push(`(general IN (${set}) OR specialty IN (${set}))`);
+    const boundLabels = JSON.stringify(labels);
+    values.push(boundLabels, boundLabels);
+  }
+  if (filters.exclusion_type !== undefined) {
+    const codes = exclusionTypes(db, 'reinstatements').filter(
+      (code) => normalizeDiscovery(code) === filters.exclusion_type,
+    );
+    predicates.push('exclusion_type IN (SELECT value FROM json_each(?))');
+    values.push(JSON.stringify(codes));
+  }
+  return readDiscoveryPage<ReinstatementRow>(
+    db,
+    'reinstatements',
+    reinstatementColumns,
+    'reinstatement_date DESC, supplement_month DESC, source_order',
+    predicates,
+    values,
+    page,
+  );
+}
+
+function readDiscoveryPage<Row extends ActiveRow>(
+  db: Sqlite,
+  dataset: Dataset,
+  columns: string,
+  order: string,
+  predicates: readonly string[],
+  values: BindValue[],
+  page: DiscoveryPage,
+): DiscoveryRows<Row> {
   const where = predicates.length ? `WHERE ${predicates.join(' AND ')}` : '';
   const counts = db
     .statement<{ kind: ActiveRow['kind']; total: number }>(
-      `SELECT kind, count(*) AS total FROM active ${where} GROUP BY kind`,
+      `SELECT kind, count(*) AS total FROM ${dataset} ${where} GROUP BY kind`,
     )
     .all(...values);
   const individualTotal = counts.find(({ kind }) => kind === 'individual')?.total ?? 0;
   const entityTotal = counts.find(({ kind }) => kind === 'entity')?.total ?? 0;
   const visibleTotal = entityTotal + (page.includeIndividuals ? individualTotal : 0);
-  if (page.offset >= visibleTotal)
-    return { active: [], individualTotal, entityTotal, visibleTotal };
+  if (page.offset >= visibleTotal) return { rows: [], individualTotal, entityTotal, visibleTotal };
 
-  if (!page.includeIndividuals) predicates.push("kind = 'entity'");
-  const pageWhere = predicates.length ? `WHERE ${predicates.join(' AND ')}` : '';
-  const active = db
-    .statement<ActiveRow>(
-      `SELECT ${activeColumns} FROM active ${pageWhere} ORDER BY ${ACTIVE_ORDER} LIMIT ? OFFSET ?`,
+  let pageWhere = where;
+  if (!page.includeIndividuals) pageWhere = `${where ? `${where} AND` : 'WHERE'} kind = 'entity'`;
+  const rows = db
+    .statement<Row>(
+      `SELECT ${columns} FROM ${dataset} ${pageWhere} ORDER BY ${order} LIMIT ? OFFSET ?`,
     )
     .all(...values, page.limit, page.offset);
-  return { active, individualTotal, entityTotal, visibleTotal };
+  return { rows, individualTotal, entityTotal, visibleTotal };
 }
 
 /** Give the callback an explicitly scoped reader tied to this transaction. */
@@ -197,28 +291,20 @@ export function makeSnapshotReader(
       },
       search(filters, page) {
         guard();
-        return search(db, filters, page);
+        const { rows: active, ...totals } = search(db, filters, page);
+        return { active, ...totals };
       },
-      categories(): CategoryCount[] {
+      searchReinstatements(filters, page) {
         guard();
-        return db
-          .statement<CategoryCount>(`
-          SELECT 'general' AS column, general AS label, count(*) AS row_count FROM active GROUP BY general
-          UNION ALL
-          SELECT 'specialty' AS column, specialty AS label, count(*) AS row_count
-          FROM active WHERE specialty IS NOT NULL GROUP BY specialty
-          ORDER BY column, label
-        `)
-          .all();
+        return searchReinstatements(db, filters, page);
       },
-      exclusionTypes(): string[] {
+      categories(dataset = 'active') {
         guard();
-        return db
-          .statement<{ exclusion_type: string }>(
-            'SELECT DISTINCT exclusion_type FROM active ORDER BY exclusion_type',
-          )
-          .all()
-          .map(({ exclusion_type }) => exclusion_type);
+        return categories(db, dataset);
+      },
+      exclusionTypes(dataset = 'active') {
+        guard();
+        return exclusionTypes(db, dataset);
       },
     },
   };

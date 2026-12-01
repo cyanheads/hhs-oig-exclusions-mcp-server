@@ -93,14 +93,23 @@ export interface MirrorStatus {
   supplements: readonly SupplementMonth[];
 }
 
-export interface DiscoveryFilters {
-  added_in?: string | undefined;
+export interface CommonDiscoveryFilters {
   category?: string | undefined;
-  excluded_from?: string | undefined;
-  excluded_through?: string | undefined;
   exclusion_type?: string | undefined;
   kind?: SubjectKind | undefined;
   state?: string | undefined;
+}
+
+export interface DiscoveryFilters extends CommonDiscoveryFilters {
+  added_in?: string | undefined;
+  excluded_from?: string | undefined;
+  excluded_through?: string | undefined;
+}
+
+export interface ReinstatementFilters extends CommonDiscoveryFilters {
+  reinstated_from?: string | undefined;
+  reinstated_through?: string | undefined;
+  supplement_month?: string | undefined;
 }
 
 export interface DiscoveryPage {
@@ -109,10 +118,10 @@ export interface DiscoveryPage {
   offset: number;
 }
 
-export interface DiscoveryRows {
-  active: ActiveRow[];
+export interface DiscoveryRows<Row extends ActiveRow> {
   entityTotal: number;
   individualTotal: number;
+  rows: Row[];
   visibleTotal: number;
 }
 
@@ -149,13 +158,20 @@ export interface SnapshotReader {
     active: ActiveRow[];
     reinstatements: ReinstatementRow[];
   };
-  categories(): CategoryCount[];
-  exclusionTypes(): string[];
+  categories(dataset?: Dataset): CategoryCount[];
+  exclusionTypes(dataset?: Dataset): string[];
   metadata: SnapshotMetadata;
   nameRows(dataset: Dataset): Iterable<NameRow>;
   refreshStatus: RefreshStatus;
   reinstatementsByRowIds(rowIds: readonly number[]): ReinstatementRow[];
-  search(filters: DiscoveryFilters, page: DiscoveryPage): DiscoveryRows;
+  search(
+    filters: DiscoveryFilters,
+    page: DiscoveryPage,
+  ): Omit<DiscoveryRows<ActiveRow>, 'rows'> & { active: ActiveRow[] };
+  searchReinstatements(
+    filters: ReinstatementFilters,
+    page: DiscoveryPage,
+  ): DiscoveryRows<ReinstatementRow>;
   supplements: readonly SupplementMonth[];
 }
 

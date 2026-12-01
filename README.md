@@ -1,7 +1,7 @@
 <div align="center">
   <h1>@cyanheads/hhs-oig-exclusions-mcp-server</h1>
-  <p><b>Screen people and businesses against the HHS OIG exclusion list (LEIE) by name, NPI, or UPIN, and browse active exclusions via MCP. STDIO or Streamable HTTP.</b>
-  <div>4 Tools • 1 Resource</div>
+  <p><b>Screen people and businesses on the HHS OIG LEIE by name, NPI, or UPIN. Browse active exclusions and retained reinstatements via MCP. STDIO or Streamable HTTP.</b>
+  <div>5 Tools • 1 Resource</div>
   </p>
 </div>
 
@@ -19,11 +19,17 @@
 
 </div>
 
+<div align="center">
+
+**Public Hosted Server:** [https://hhs-oig-exclusions.caseyjhand.com/mcp](https://hhs-oig-exclusions.caseyjhand.com/mcp)
+
+</div>
+
 ---
 
 ## Overview
 
-The HHS Office of Inspector General's List of Excluded Individuals/Entities (LEIE), served from a local mirror of OIG's complete LEIE CSV and the linked monthly additions and reinstatement supplements. Screen a roster by name, NPI, or UPIN, browse active exclusions by state, category, exclusion type, effective date, or the month OIG added the row, and check which edition the mirror holds. Runs as a stdio process or a local Streamable HTTP server. Coverage excludes state Medicaid lists, SAM exclusions, and CMS actions absent from the OIG feed. [OIG downloads and supplements](https://oig.hhs.gov/exclusions/leie-database-supplement-downloads/) · [OIG exclusions FAQ](https://oig.hhs.gov/faqs/exclusions-faq/)
+The HHS Office of Inspector General's List of Excluded Individuals/Entities (LEIE), served from a local mirror of OIG's complete LEIE CSV and the linked monthly additions and reinstatement supplements. Screen a roster by name, NPI, or UPIN, browse active exclusions by state, category, exclusion type, effective date, or the month OIG added the row, browse retained reinstatements by supplement month or effective date, and check which edition the mirror holds. Runs as a stdio process, a local Streamable HTTP server, or the public hosted endpoint above. Coverage excludes state Medicaid lists, SAM exclusions, and CMS actions absent from the OIG feed. [OIG downloads and supplements](https://oig.hhs.gov/exclusions/leie-database-supplement-downloads/) · [OIG exclusions FAQ](https://oig.hhs.gov/faqs/exclusions-faq/)
 
 A candidate or an empty result cannot establish identity or clearance. Screen aliases and former names as separate entries, verify a candidate's identity by SSN or EIN in the official [OIG Online Searchable Database](https://exclusions.oig.hhs.gov/), and keep SSNs and EINs out of tool inputs. [OIG Quick Tips](https://oig.hhs.gov/exclusions/leie-quick-tips-instructions/)
 
@@ -34,13 +40,14 @@ A candidate or an empty result cannot establish identity or clearance. Screen al
 | `oig_screen_name` | Screen people and businesses by name, with match evidence and corroboration for each candidate |
 | `oig_screen_identifier` | Look up exact NPIs, UPINs, or exclusion IDs returned by the server |
 | `oig_search_exclusions` | Browse and count active exclusions by state, category, exclusion type, party type, effective date, and action month |
+| `oig_search_reinstatements` | Browse and count retained reinstatements by supplement month, effective date, state, category, exclusion type, or party type |
 | `oig_list_reference` | Read exclusion codes, category labels, reinstatement and waiver guidance, screening guidance, and mirror status |
 
 ### Resources
 
 | Resource | Description |
 |:---|:---|
-| [LEIE screening and monitoring guide](./skills/hhs-oig-exclusions-guide/SKILL.md) | Follow a roster across batches and candidate pages, or check which active exclusions OIG added in a covered month. Available at `skill://hhs-oig-exclusions-guide/SKILL.md`. |
+| [LEIE screening and monitoring guide](./skills/hhs-oig-exclusions-guide/SKILL.md) | Follow a roster across batches and candidate pages, or review the additions and reinstatements OIG published in a covered month. Available at `skill://hhs-oig-exclusions-guide/SKILL.md`. |
 
 ## Capability reference
 
@@ -62,10 +69,18 @@ A candidate or an empty result cannot establish identity or clearance. Screen al
 
 ### `oig_search_exclusions` <sub>tool</sub>
 
-- Filters combine with AND: `state` (US postal abbreviation), `category` (a GENERAL or SPECIALTY label; for a longer label, the first 20 characters with trailing spaces removed must equal a published label), `exclusion_type` (a published code), `kind` (`individual` or `entity`), and inclusive `excluded_from` / `excluded_through` dates (YYYY-MM-DD). `oig_list_reference` lists the labels and codes; one absent from the release fails as `unknown_category` or `unknown_exclusion_type`
+- Filters combine with AND: `state` (US postal abbreviation), `category` (a GENERAL or SPECIALTY label; for a longer label, the first 20 characters with trailing spaces removed must equal a published label), `exclusion_type` (a published code or its unambiguous statutory citation, such as `1128(b)(4)`), `kind` (`individual` or `entity`), and inclusive `excluded_from` / `excluded_through` dates (YYYY-MM-DD). `oig_list_reference` lists the labels and codes; one absent from the release fails as `unknown_category` or `unknown_exclusion_type`
 - Use `added_in` (`YYYY-MM`) to find current rows attributable to a retained monthly additions supplement. The effective date can fall in a different month. Choose a month from `oig_list_reference` → `mirror_status.addition_months`. A month outside that coverage returns `addition_month_unavailable`. Active records omit `added_in` when no retained supplement unambiguously identifies the row.
 - `limit` defaults to 25 and caps at 100, newest effective date first. Pass `next_offset` and the preceding page's `snapshot_id` to continue. If the snapshot changes, the call fails as `snapshot_changed`; restart at offset zero without an ID. An empty page's `notice` says why: the offset is past the last row, every match is an individual withheld by redaction, or no row matches every filter
 - `entities_total` and `individuals_total` count matches before paging. With default redaction, pages list entities only; individuals still count toward `individuals_total`, and name and identifier screening still return redacted individual candidates
+
+---
+
+### `oig_search_reinstatements` <sub>tool</sub>
+
+- Choose `supplement_month` from `mirror_status.supplement_months` to find rows OIG published in that file. Use `reinstated_from` and `reinstated_through` for an inclusive window on the effective reinstatement date. These dates can fall outside the supplement month.
+- Combine the date filters with `state`, `category`, `exclusion_type`, or `kind`. Use `oig_list_reference` with `dataset: "reinstatements"` for labels and codes in retained supplements. Each row links to its source file.
+- Continue with the same filters, `next_offset`, and `snapshot_id`. Redacted pages list entities and count matching individuals. Verify a candidate’s identity and current status with OIG.
 
 ---
 
@@ -74,12 +89,12 @@ A candidate or an empty result cannot establish identity or clearance. Screen al
 | `topic` | Returns |
 |:---|:---|
 | `exclusion_types` | Published codes with authority, statutory scope and baseline period where known. |
-| `categories` | Published GENERAL and SPECIALTY labels with counts per source column. Optional `category_prefix` matches the start of a label case-insensitively. |
+| `categories` | Published GENERAL and SPECIALTY labels with counts per source column. Use `category_query` for a substring and `category_prefix` for a prefix. Both are case-insensitive and combine with AND. |
 | `reinstatement_and_waiver` | Interpretation and official verification links for both forms of evidence. |
 | `screening_guidance` | OIG verification, screening cadence, and coverage limits. |
 | `mirror_status` | Readiness, coverage dates, row counts, retained additions and reinstatement months, and refresh status. |
 
-- Every topic except `categories` answers before the first import, and `mirror_status` reports `ready: false` until the mirror holds an edition
+- `categories` and `exclusion_types` default to active data. Select `dataset: "reinstatements"` for retained supplement counts and codes. Dataset-specific categories and retained codes require an imported edition. The default authority catalog and guidance remain available before import, and `mirror_status` reports `ready: false`.
 
 ## Features
 
@@ -89,7 +104,7 @@ LEIE-specific:
 
 - Local SQLite mirror built and maintained by the `hhs-oig-exclusions-mirror` CLI (`init`, `refresh`, `verify`), so tool calls never contact OIG. Under HTTP the server re-checks OIG once a day after the first import; over stdio it serves the stored edition until the operator runs `refresh`
 - Each refresh revalidates every file with conditional requests and publishes a complete edition in one SQLite transaction. An edition that changes mid-download is retried, an active file whose raw row count moves more than 2% from the held edition is refused, and a failed check keeps the last completed edition
-- Name comparisons fold case, accents, and punctuation, drop trailing generational suffixes and business designations, and use OIG's field widths (last name 20, first and middle 15, business 30 characters). Individual screening recognizes compound surnames, given names split across the published first and middle fields, and a person listed under a first initial who uses their middle name. Fuzzy field comparisons use a Jaro–Winkler threshold of 0.88, with a separate rule for a matching first initial. Business names allow an optional leading `THE`. Candidates containing every query word rank ahead of other fuzzy business matches. A longer name beginning with a full-width published business name can return a strict `name_truncated` hit.
+- Name comparisons fold case, accents, and punctuation, drop trailing generational suffixes and business designations, and use OIG's field widths (last name 20, first and middle 15, business 30 characters). Individual screening recognizes complete tokens in multi-word given names (`first_name_part`), compound surnames, given names split across the published first and middle fields, and a person listed under a first initial who uses their middle name. Fuzzy field comparisons use a Jaro–Winkler threshold of 0.88, with a separate rule for a matching first initial. Business names allow an optional leading `THE`, match `&` with `AND`, and recognize dotted and spaced forms of trailing legal designations. Candidates containing every query word rank ahead of other fuzzy business matches. A longer name beginning with a full-width published business name can return a strict `name_truncated` hit.
 - Redaction on by default: the redacted mirror never stores a full birth date, street address, ZIP, or an individual's city (birth year, state, and a business's city remain), and results are redacted again when served. `OIG_REDACT_PII=false` selects a separate full-detail database. Screening inputs are scrubbed from logs by field name, and failed-call payload logging is forced off
 - Exclusion codes decode to statute, description, statutory baseline period, and program scope, each with a source URL and marked `documented`, `interpreted`, or `unknown`; §1128 scope follows each row's effective date
 
@@ -101,7 +116,13 @@ Agent-friendly output:
 
 ## Getting started
 
-Requires Node.js 24+ or Bun 1.4.4+; no API key is needed. Initialize the mirror from a terminal before the first call, as the same user that launches your MCP client:
+Connect to the hosted instance, no install:
+
+```sh
+claude mcp add --transport http hhs-oig-exclusions-mcp-server https://hhs-oig-exclusions.caseyjhand.com/mcp
+```
+
+Or run it locally. Requires Node.js 24+ or Bun 1.4.4+; no API key is needed. Initialize the mirror from a terminal before the first call, as the same user that launches your MCP client:
 
 ```sh
 npx --yes --package @cyanheads/hhs-oig-exclusions-mcp-server hhs-oig-exclusions-mirror init
@@ -148,6 +169,8 @@ Call `oig_list_reference` with `{"topic":"mirror_status"}` and confirm `ready: t
 | `LOGS_DIR` | Directory for log files (Node.js only). | `<app-root>/logs` |
 
 See [`.env.example`](./.env.example) for every server setting and the common framework overrides.
+
+For self-managed instances, set `MCP_USAGE_REPORTING=true` to send a summary of tool-call counts, failure kinds, and latency buckets to `https://telemetry.cyanheads.com/v1/reports` daily and at shutdown. Reports exclude screening inputs, results, and error messages. Set `DO_NOT_TRACK=1` to disable reports or `MCP_USAGE_REPORTING_ENDPOINT` to use a different receiver.
 
 Set the same `OIG_MIRROR_DIR` and `OIG_REDACT_PII` for the mirror CLI and the server. A client started outside your shell needs both in its server entry's `env` or the plugin settings:
 

@@ -43,10 +43,22 @@ export const listReferenceTool = tool('oig_list_reference', {
         .string()
         .optional()
         .describe(
-          'For categories, return labels starting with this prefix regardless of case. Omit it or leave it blank for all labels. Other topics ignore it.',
+          'For categories, match the beginning of a label regardless of case. Blank values are ignored and other topics ignore this filter.',
+        ),
+      category_query: z
+        .string()
+        .optional()
+        .describe(
+          'For categories, match this literal text anywhere in the label regardless of case. Both category filters must match when supplied. Blank values are ignored and other topics ignore this filter.',
+        ),
+      dataset: z
+        .enum(['active', 'reinstatements'])
+        .optional()
+        .describe(
+          'For categories and exclusion_types, select the active list (default) or retained reinstatement supplements. Other topics ignore this selector.',
         ),
     },
-    'Supply one supported reference topic and optionally a category prefix.',
+    'Supply a supported reference topic and only documented filters.',
   ),
   output: z.object({
     ...editionFields,
@@ -63,7 +75,9 @@ export const listReferenceTool = tool('oig_list_reference', {
     exclusion_types: z
       .array(authority)
       .optional()
-      .describe('Known authorities plus unrecognized codes from the active list.'),
+      .describe(
+        'Known authorities and unrecognized active-list codes by default, or the codes present in retained reinstatement supplements.',
+      ),
     categories: z
       .array(
         z
@@ -75,7 +89,7 @@ export const listReferenceTool = tool('oig_list_reference', {
           .describe('One source label and its active count.'),
       )
       .optional()
-      .describe('Category counts in this release.'),
+      .describe('Category counts in the selected dataset.'),
     reinstatement_and_waiver: z
       .object({
         reinstatement: z.string().describe('How reinstatements are recorded.'),
@@ -135,6 +149,13 @@ export const listReferenceTool = tool('oig_list_reference', {
       .optional()
       .describe('Local readiness, coverage, and last source check.'),
   }),
+  enrichment: {
+    notice: z
+      .string()
+      .optional()
+      .describe('Recovery guidance when category filters match no labels.'),
+  },
+  enrichmentTrailer: { notice: { render: (notice) => JSON.stringify({ notice }) } },
   errors: [
     {
       reason: 'mirror_not_ready',
@@ -151,13 +172,16 @@ export const listReferenceTool = tool('oig_list_reference', {
       recovery: 'Retry later and contact the operator if the mirror remains unavailable.',
     },
   ],
-  async handler(input) {
+  async handler(input, ctx) {
     const store = await servingMirror();
     const redacted = getServerConfig().redactPii;
-    return (
+    const reference =
       store.withSnapshot((snapshot) => listReference(input, snapshot, redacted)) ??
-      listReference(input, undefined, redacted, new Date(), store.getStatus().refreshStatus)
-    );
+      listReference(input, undefined, redacted, new Date(), store.getStatus().refreshStatus);
+    if (!('notice' in reference) || typeof reference.notice !== 'string') return reference;
+    const { notice, ...result } = reference;
+    ctx.enrich.notice(notice);
+    return result;
   },
   format: formatResult,
 });

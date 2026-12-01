@@ -5,8 +5,9 @@
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import { normalizeDiscovery } from '../mirror/mirror-schema.js';
-import type { DiscoveryFilters, DiscoveryRows, SnapshotReader } from '../mirror/mirror-types.js';
+import type { DiscoveryFilters, SnapshotReader } from '../mirror/mirror-types.js';
 import { faqUrl, verifyCandidate, waiverUrl } from './authority-reference.js';
+import { resolveCategory, resolveExclusionType } from './discovery-filters.js';
 import { calendarDate, projectActive, snapshotResponse } from './response.js';
 
 /** Validated active discovery filters plus page selectors. */
@@ -18,41 +19,12 @@ export interface SearchInput extends DiscoveryFilters {
 
 const columnNames = ['general', 'specialty'] as const;
 
-/** OIG publishes GENERAL and SPECIALTY labels cut at 20 characters. */
-const categoryWidth = 20;
-
-/**
- * Resolve a normalized category to a published label: the exact label, or, for a supplied label
- * longer than OIG's 20-character field, the one label equal to its first 20 characters (trailing
- * space trimmed, as OIG's cut leaves it). `publishedAs` is set only when the supplied label was
- * read as a cut one.
- */
-function resolveCategory(
-  snapshot: SnapshotReader,
-  category: string,
-): { category: string; publishedAs?: string } {
-  const labels = snapshot.categories().map(({ label }) => label);
-  if (labels.some((label) => normalizeDiscovery(label) === category)) return { category };
-  if (category.length > categoryWidth) {
-    const prefix = category.slice(0, categoryWidth).trimEnd();
-    const matches = new Set(labels.filter((label) => normalizeDiscovery(label) === prefix));
-    const [published] = matches;
-    if (matches.size === 1 && published !== undefined) {
-      return { category: prefix, publishedAs: published };
-    }
-  }
-  throw validationError(
-    'The category is absent from this release. Use oig_list_reference with topic categories to see this release’s values.',
-    { reason: 'unknown_category' },
-  );
-}
-
 /**
  * Explain a page without rows. A published release always has active rows, so an unfiltered
  * search reaches only the first two branches.
  */
 function emptyPageNotice(
-  rows: DiscoveryRows,
+  rows: ReturnType<SnapshotReader['search']>,
   offset: number,
   piiRedacted: boolean,
   filters: DiscoveryFilters,
@@ -105,29 +77,20 @@ export function searchExclusions(
   }
 
   const resolvedCategory =
-    input.category === undefined
+    input.category === undefined ? undefined : resolveCategory(snapshot, input.category, 'active');
+  const resolvedExclusionType =
+    input.exclusion_type === undefined
       ? undefined
-      : resolveCategory(snapshot, normalizeDiscovery(input.category));
+      : resolveExclusionType(snapshot, input.exclusion_type, 'active');
   const filters: DiscoveryFilters = {
     added_in: input.added_in,
     state: input.state,
     category: resolvedCategory?.category,
-    exclusion_type:
-      input.exclusion_type === undefined ? undefined : normalizeDiscovery(input.exclusion_type),
+    exclusion_type: resolvedExclusionType?.code,
     kind: input.kind,
     excluded_from: input.excluded_from,
     excluded_through: input.excluded_through,
   };
-  if (
-    filters.exclusion_type !== undefined &&
-    !snapshot.exclusionTypes().some((code) => normalizeDiscovery(code) === filters.exclusion_type)
-  ) {
-    throw validationError(
-      'The exclusion type is absent from this release. Use oig_list_reference with topic exclusion_types to see this release’s values.',
-      { reason: 'unknown_exclusion_type' },
-    );
-  }
-
   const requestedLimit = input.limit ?? 25;
   const limit = Math.min(requestedLimit, 100);
   const offset = input.offset ?? 0;
@@ -145,15 +108,19 @@ export function searchExclusions(
           ),
   }));
 
-  const messages = [
-    ...(resolvedCategory?.publishedAs === undefined
-      ? []
-      : [
-          `Read category "${input.category}" as the published label "${resolvedCategory.publishedAs}", which OIG cuts at 20 characters.`,
-        ]),
-    ...(exclusions.length === 0 ? [emptyPageNotice(rows, offset, piiRedacted, filters)] : []),
+  const messages: string[] = [];
+  if (resolvedExclusionType?.publishedAs !== undefined)
+    messages.push(
+      `Resolved the statutory citation to the published code "${resolvedExclusionType.publishedAs}".`,
+    );
+  if (resolvedCategory?.publishedAs !== undefined)
+    messages.push(
+      `Read category "${input.category}" as the published label "${resolvedCategory.publishedAs}", which OIG cuts at 20 characters.`,
+    );
+  if (exclusions.length === 0) messages.push(emptyPageNotice(rows, offset, piiRedacted, filters));
+  messages.push(
     `Use oig_screen_name or oig_screen_identifier for screening. ${verifyCandidate} The LEIE omits CMS exclusions outside this OIG feed. See ${faqUrl}.`,
-  ];
+  );
   if (piiRedacted)
     messages.push(
       'Individual exclusions contribute to the total and are withheld from discovery pages.',

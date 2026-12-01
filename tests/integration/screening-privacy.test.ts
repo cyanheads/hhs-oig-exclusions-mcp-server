@@ -2,15 +2,37 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 
-it('keeps screening arguments out of stdio, stderr and log files with failure logging requested', async () => {
+it.each([
+  { mode: 'disabled by default', env: {}, reports: 0 },
+  { mode: 'enabled explicitly', env: { MCP_USAGE_REPORTING: 'true' }, reports: 1 },
+  {
+    mode: 'disabled by DO_NOT_TRACK',
+    env: { MCP_USAGE_REPORTING: 'true', DO_NOT_TRACK: '1' },
+    reports: 0,
+  },
+])('keeps screening inputs private with usage reporting $mode', async ({ env, reports }) => {
   const directory = await mkdtemp(join(tmpdir(), 'leie-privacy-'));
   const logs = join(directory, 'logs');
+  const reportBodies: string[] = [];
+  const receiver = createServer((request, response) => {
+    const chunks: string[] = [];
+    request.setEncoding('utf8').on('data', (chunk: string) => chunks.push(chunk));
+    request.on('end', () => {
+      reportBodies.push(chunks.join(''));
+      response.writeHead(204).end();
+    });
+  });
+  receiver.listen(0, '127.0.0.1');
+  await once(receiver, 'listening');
+  const address = receiver.address();
+  if (address === null || typeof address === 'string') throw new Error('Expected an HTTP address');
   const child = spawn('bun', ['run', '--no-env-file', 'src/index.ts'], {
     cwd: fileURLToPath(new URL('../../', import.meta.url)),
     env: {
@@ -21,6 +43,9 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
       LOGS_DIR: logs,
       LOG_TOOL_FAILURE_PAYLOADS: 'true',
       OTEL_ENABLED: 'false',
+      XDG_CONFIG_HOME: directory,
+      MCP_USAGE_REPORTING_ENDPOINT: `http://127.0.0.1:${address.port}/v1/reports`,
+      ...env,
     },
     stdio: 'pipe',
     signal: AbortSignal.timeout(10_000),
@@ -121,6 +146,21 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
     });
     child.kill('SIGTERM');
     await closed;
+    expect(reportBodies).toHaveLength(reports);
+    for (const body of reportBodies) {
+      expect(JSON.parse(body)).toMatchObject({
+        schemaVersion: 1,
+        transport: 'stdio',
+        tools: expect.arrayContaining([
+          // Malformed JSON-RPC arguments are rejected by the SDK before tool dispatch.
+          expect.objectContaining({ name: 'oig_screen_name', failed: 2, ok: 0 }),
+          expect.objectContaining({ name: 'oig_list_reference', failed: 1, ok: 1 }),
+        ]),
+        failures: expect.arrayContaining([
+          expect.objectContaining({ tool: 'oig_screen_name', reason: 'mirror_not_ready' }),
+        ]),
+      });
+    }
     expect(stderr).toContain('oig_screen_name');
     const files = await readdir(logs);
     expect(files).toContain('combined.log');
@@ -137,6 +177,7 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
       expect(stdout.join('\n')).not.toContain(value);
       expect(stderr).not.toContain(value);
       expect(combined).not.toContain(value);
+      expect(reportBodies.join('\n')).not.toContain(value);
     }
     expect(combined).not.toContain('Tool failure payload');
     expect(combined).toContain('"applicationName":"hhs-oig-exclusions-mcp-server"');
@@ -146,6 +187,7 @@ it('keeps screening arguments out of stdio, stderr and log files with failure lo
     try {
       await closed;
     } finally {
+      receiver.close();
       await rm(directory, { recursive: true, force: true });
     }
   }

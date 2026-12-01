@@ -8,19 +8,9 @@ import { getServerConfig } from '../../../config/server-config.js';
 import { searchExclusions } from '../../../services/leie/search-exclusions.js';
 import { validState } from '../../../services/leie/state.js';
 import { readSnapshot } from '../../../services/mirror/serving-mirror.js';
+import { discoveryInput, optionalDate, optionalMonth } from '../discovery-input.js';
 import { activeRecord, editionFields, formatResult, localRead } from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
-
-const dateGuidance =
-  'Supply a valid calendar date in YYYY-MM-DD format (for example, 2026-02-28) or leave it blank.';
-const optionalDate = z
-  .union([
-    z.string().regex(/^\s*$/u, dateGuidance).describe('Blank value to omit this date.'),
-    z.iso.date(dateGuidance).describe('Calendar date in YYYY-MM-DD format.'),
-  ])
-  .optional();
-
-const partyKind = z.enum(['entity', 'individual']).describe('Party type to include.');
 
 export const searchExclusionsTool = tool('oig_search_exclusions', {
   description:
@@ -28,12 +18,7 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
   annotations: localRead,
   input: privateInput(
     {
-      state: z
-        .string()
-        .optional()
-        .describe(
-          'Two-letter US postal abbreviation, including territories and military mail. Leave blank to include all states.',
-        ),
+      ...discoveryInput,
       category: z
         .string()
         .optional()
@@ -44,37 +29,13 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
         .string()
         .optional()
         .describe(
-          'Active exclusion code from oig_list_reference with topic exclusion_types, matched without regard to case.',
+          'Active exclusion code or unambiguous statutory citation from oig_list_reference with topic exclusion_types, matched without regard to case.',
         ),
-      kind: z
-        .union([z.literal(''), partyKind])
-        .optional()
-        .describe('Restrict totals and visible rows to this party type.'),
       excluded_from: optionalDate.describe('Inclusive first effective date.'),
       excluded_through: optionalDate.describe('Inclusive last effective date.'),
-      added_in: z
-        .string()
-        .regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/, 'Supply an action month in YYYY-MM format.')
-        .optional()
-        .describe(
-          'OIG action month from mirror_status addition_months, in YYYY-MM format. A row’s effective date can be in a different month.',
-        ),
-      limit: z
-        .number()
-        .int()
-        .positive()
-        .default(25)
-        .describe('Page size. Default 25; requests above 100 return 100.'),
-      offset: z
-        .number()
-        .int()
-        .nonnegative()
-        .default(0)
-        .describe('Zero-based offset among visible rows. Pass next_offset to continue.'),
-      snapshot_id: z
-        .string()
-        .optional()
-        .describe('Pass the preceding page’s snapshot_id to continue within the same edition.'),
+      added_in: optionalMonth.describe(
+        'OIG action month from mirror_status addition_months, in YYYY-MM format. A row’s effective date can be in a different month. Leave blank to omit.',
+      ),
     },
     'Use the documented discovery filters and pagination fields.',
   ),
@@ -176,6 +137,7 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
     }
     const filters = {
       ...input,
+      added_in: input.added_in?.trim() || undefined,
       state,
       category: input.category?.trim() || undefined,
       exclusion_type: input.exclusion_type?.trim() || undefined,

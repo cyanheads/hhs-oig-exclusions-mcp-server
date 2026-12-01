@@ -1,6 +1,6 @@
 # hhs-oig-exclusions-mcp-server - Directory Structure
 
-Generated on: 2026-11-30 20:56:27
+Generated on: 2026-12-01 16:55:32
 
 ```text
 hhs-oig-exclusions-mcp-server/
@@ -155,12 +155,15 @@ hhs-oig-exclusions-mcp-server/
 │   │       │   ├── list-reference.tool.ts
 │   │       │   ├── screen-identifier.tool.ts
 │   │       │   ├── screen-name.tool.ts
-│   │       │   └── search-exclusions.tool.ts
+│   │       │   ├── search-exclusions.tool.ts
+│   │       │   └── search-reinstatements.tool.ts
+│   │       ├── discovery-input.ts
 │   │       ├── exclusion-schema.ts
 │   │       └── private-input.ts
 │   ├── services/
 │   │   ├── leie/
 │   │   │   ├── authority-reference.ts
+│   │   │   ├── discovery-filters.ts
 │   │   │   ├── identifier.ts
 │   │   │   ├── jaro-winkler.ts
 │   │   │   ├── list-reference.ts
@@ -170,6 +173,7 @@ hhs-oig-exclusions-mcp-server/
 │   │   │   ├── screen-identifier.ts
 │   │   │   ├── screen-name.ts
 │   │   │   ├── search-exclusions.ts
+│   │   │   ├── search-reinstatements.ts
 │   │   │   └── state.ts
 │   │   └── mirror/
 │   │       ├── exclusion-id.ts
@@ -195,10 +199,13 @@ hhs-oig-exclusions-mcp-server/
 │   ├── helpers/
 │   │   └── synthetic-leie.ts
 │   ├── integration/
+│   │   ├── screening-catalog.test.ts
 │   │   ├── screening-privacy.test.ts
 │   │   └── startup-config.test.ts
 │   ├── mcp-server/
 │   │   ├── additions-contract.test.ts
+│   │   ├── discovery-contract.test.ts
+│   │   ├── reference-discovery.test.ts
 │   │   └── screening-contract.test.ts
 │   ├── mirror/
 │   │   ├── leie-source.test.ts

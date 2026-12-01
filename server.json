@@ -8,6 +8,12 @@
     "source": "github"
   },
   "version": "0.2.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://hhs-oig-exclusions.caseyjhand.com/mcp"
+    }
+  ],
   "packages": [
     {
       "registryType": "npm",

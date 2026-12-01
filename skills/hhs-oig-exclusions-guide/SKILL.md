@@ -1,15 +1,15 @@
 ---
 name: hhs-oig-exclusions-guide
-description: Use the oig_* tools to screen a roster against the HHS OIG LEIE, review exclusion candidates, or monitor additions by action month. Check edition coverage, finish deferred entries and candidate pages, and route identity verification to OIG.
+description: Use the oig_* tools to screen a roster against the HHS OIG LEIE, review exclusion candidates, or monitor monthly additions and reinstatements. Check edition coverage, finish deferred entries and candidate pages, and route identity verification to OIG.
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.0"
+  version: "1.1"
 ---
 
 ## Scope
 
-Use the keyless LEIE mirror for HHS Office of Inspector General exclusion screening and active-list discovery. Use the screening tools for identity candidates and discovery for counts and filtered lists. State Medicaid lists, SAM exclusions, and CMS actions outside the OIG feed require their own sources.
+Use the keyless LEIE mirror for HHS Office of Inspector General exclusion screening and discovery across active exclusions and retained reinstatement supplements. Use the screening tools for identity candidates and discovery for counts and filtered lists. State Medicaid lists, SAM exclusions, and CMS actions outside the OIG feed require their own sources.
 
 ## Identifiers
 
@@ -33,8 +33,9 @@ Use the keyless LEIE mirror for HHS Office of Inspector General exclusion screen
 3. For each name with a non-null `next_offset`, resubmit the original party with its roster index and the returned offset. Strict active hits appear on the first page. Later pages continue the fuzzy or prefix candidates, while reinstatement evidence is returned independently. Compare each page's `snapshot_id` with the first page's ID. Restart that party at offset zero if the edition changes. If combining batches into a single-edition report, check the edition of every batch.
 4. Report the coverage dates, completed and unresolved screens, and the candidates needing verification. Keep match evidence, active listing, reinstatement, and verified identity distinct.
 
-### Monitor monthly additions
+### Monitor monthly additions and reinstatements
 
 1. Get the retained `addition_months` from `oig_list_reference` → `mirror_status`. Use a listed month with `oig_search_exclusions` to find currently active rows unambiguously attributed to that month. Use effective-date filters when the question is when exclusions took effect. A retained supplement can contain records outside the current active results.
-2. Resolve category labels and exclusion codes with `oig_list_reference` before filtering. Treat `addition_month_unavailable` as missing coverage. A covered month can have zero matches, and an active row can lack month attribution.
-3. Continue with the same filters, the preceding page's `snapshot_id`, and `next_offset` until the offset is null. On `snapshot_changed`, discard partial results and restart at offset zero without the old ID. In redacted mode, browse pages show entities only. Use `individuals_total` and the result notice to distinguish withheld individuals from zero matches.
+2. For reinstatements published in the same month, check `mirror_status.supplement_months` independently and pass a retained `supplement_month` to `oig_search_reinstatements`. To answer when reinstatements took effect, use `reinstated_from` and `reinstated_through`. Cite the source supplement and effective date for each row.
+3. Resolve category labels and exclusion codes with `oig_list_reference` before filtering. Pass `dataset: "reinstatements"` for the retained vocabulary. Use `category_query` when you know only part of a label. Treat `addition_month_unavailable` and `supplement_month_unavailable` as missing coverage for their respective files. A covered month can have zero matches, and an active row can lack month attribution.
+4. Continue with the same filters, the preceding page's `snapshot_id`, and `next_offset` until the offset is null. On `snapshot_changed`, discard partial results and restart at offset zero without the old ID. In redacted mode, browse pages show entities only. Use `individuals_total` and the result notice to distinguish withheld individuals from zero matches.
