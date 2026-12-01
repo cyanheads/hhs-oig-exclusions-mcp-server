@@ -4,13 +4,21 @@
  */
 
 import type { NameRow, SnapshotReader } from '../mirror/mirror-types.js';
-import { entityNameTokens, fillsEntityField, normalizeName } from './normalize-name.js';
+import {
+  alternateEntityPrefix,
+  completeEntityPrefixes,
+  entityNameTokens,
+  fillsEntityField,
+  normalizeName,
+} from './normalize-name.js';
 
 type IndividualGroup = Map<string, Map<string, NameRow[]>>;
 interface NameIndex {
   entities: Map<string, NameRow[]>;
-  /** Business names that fill the source field, keyed by their tokens with designations kept. */
+  /** Published names that fill the source field and can end mid-token. */
   fullWidthEntities: Map<string, NameRow[]>;
+  /** Prefix variants that need a complete final token in the query. */
+  fullWidthTokenPrefixes: Map<string, NameRow[]>;
   individuals: IndividualGroup;
 }
 
@@ -43,6 +51,7 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
   const individuals: IndividualGroup = new Map();
   const entities: Map<string, NameRow[]> = new Map();
   const fullWidthEntities: Map<string, NameRow[]> = new Map();
+  const fullWidthTokenPrefixes: Map<string, NameRow[]> = new Map();
 
   for (const row of rows) {
     if (row.kind === 'entity') {
@@ -50,7 +59,20 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
       const name = normalizeName(published, 'entity');
       if (name) addRow(entities, name, row);
       if (name && fillsEntityField(published)) {
-        addRow(fullWidthEntities, entityNameTokens(published), row);
+        const prefix = entityNameTokens(published);
+        const alternate = alternateEntityPrefix(prefix);
+        if (alternate) {
+          addRow(fullWidthTokenPrefixes, prefix, row);
+          addRow(fullWidthTokenPrefixes, alternate, row);
+        } else {
+          addRow(fullWidthEntities, prefix, row);
+          for (const completion of completeEntityPrefixes(prefix)) {
+            addRow(fullWidthTokenPrefixes, completion, row);
+          }
+          // Only the full-width source may have cut AND short inside the token.
+          const conjunction = prefix.replace(/ AN?$/, ' &');
+          if (conjunction !== prefix) addRow(fullWidthTokenPrefixes, conjunction, row);
+        }
       }
       continue;
     }
@@ -63,5 +85,5 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
     }
     addRow(firstNames, first, row);
   }
-  return { individuals, entities, fullWidthEntities };
+  return { individuals, entities, fullWidthEntities, fullWidthTokenPrefixes };
 }

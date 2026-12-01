@@ -7,13 +7,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../../config/server-config.js';
 import { screenName } from '../../../services/leie/screen-name.js';
 import { readSnapshot } from '../../../services/mirror/serving-mirror.js';
-import {
-  activeRecord,
-  editionFields,
-  formatResult,
-  localRead,
-  reinstatement,
-} from '../exclusion-schema.js';
+import { editionFields, formatResult, localRead, screeningRecords } from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
 
 const location = {
@@ -65,11 +59,11 @@ const entity = z
     ...location,
   })
   .describe('Business screening fields.');
-const party = z
+const rosterQuery = z
   .discriminatedUnion('kind', [individual, entity])
-  .describe('Individual or organization to screen.');
+  .meta({ id: 'rosterQuery', description: 'Normalized roster entry.' });
 const compared = z.enum(['match', 'mismatch', 'not_on_file', 'not_supplied']);
-const hit = activeRecord
+const hit = screeningRecords.active
   .extend({
     match: z
       .object({
@@ -90,7 +84,7 @@ const hit = activeRecord
         fields_matched: z
           .array(z.string())
           .describe(
-            'Name fields or tokens that produced the candidate. given_name_split compares the supplied given names with FIRSTNAME and MIDNAME, and first_name_from_middle marks a MIDNAME match when FIRSTNAME is an initial. name_truncated marks a business name that fills OIG’s 30-character field and begins the supplied name.',
+            'Name fields or tokens that produced the candidate. given_name_split compares the supplied given names with FIRSTNAME and MIDNAME. first_name_from_middle marks a MIDNAME match when FIRSTNAME is an initial. first_name_part marks an exact multi-character token in a multi-word FIRSTNAME with a qualifying surname in standard active screening. name_truncated marks a business name that fills OIG’s 30-character field and begins the supplied name.',
           ),
         corroboration: z
           .object({
@@ -113,7 +107,7 @@ const hit = activeRecord
   .describe('One active-list candidate with match evidence.');
 const resultFields = {
   index,
-  query: party.describe('Normalized roster entry.'),
+  query: rosterQuery,
   notice: z.string().describe('Official verification or recovery guidance.'),
 };
 
@@ -178,7 +172,7 @@ export const screenNameTool = tool('oig_screen_name', {
                     'Offset for the next page of non-strict candidates, or null when exhausted.',
                   ),
                 reinstated: z
-                  .array(reinstatement)
+                  .array(screeningRecords.reinstated)
                   .describe('Strict matches in retained reinstatement supplements.'),
               })
               .describe('Completed name screen.'),

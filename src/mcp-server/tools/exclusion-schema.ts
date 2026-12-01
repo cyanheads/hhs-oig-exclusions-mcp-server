@@ -89,6 +89,18 @@ export const reinstatement = z
   })
   .describe('Reinstatement evidence from a retained OIG supplement.');
 
+const screeningAuthority = authority.meta({ ...authority.meta(), id: 'exclusionAuthority' });
+
+/** Reuse the authority definition in schemas that advertise both active and reinstated records. */
+export const screeningRecords = {
+  active: activeRecord
+    .extend({ exclusion_type: screeningAuthority })
+    .meta({ ...activeRecord.meta() }),
+  reinstated: reinstatement
+    .extend({ exclusion_type: screeningAuthority })
+    .meta({ ...reinstatement.meta() }),
+};
+
 export const localRead = {
   readOnlyHint: true,
   idempotentHint: true,

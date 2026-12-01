@@ -7,13 +7,7 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../../config/server-config.js';
 import { screenIdentifier } from '../../../services/leie/screen-identifier.js';
 import { readSnapshot } from '../../../services/mirror/serving-mirror.js';
-import {
-  activeRecord,
-  editionFields,
-  formatResult,
-  localRead,
-  reinstatement,
-} from '../exclusion-schema.js';
+import { editionFields, formatResult, localRead, screeningRecords } from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
 
 const identifierType = z.enum(['npi', 'upin', 'exclusion_id']).describe('Identifier scheme.');
@@ -69,8 +63,10 @@ export const screenIdentifierTool = tool('oig_screen_identifier', {
               .describe(
                 'listed takes precedence when active rows match, reinstated means only supplement rows match, not_found means neither matches, and invalid means the identifier has an invalid value.',
               ),
-            exclusions: z.array(activeRecord).describe('Every matching active row.'),
-            reinstated: z.array(reinstatement).describe('Matching reinstatement records.'),
+            exclusions: z.array(screeningRecords.active).describe('Every matching active row.'),
+            reinstated: z
+              .array(screeningRecords.reinstated)
+              .describe('Matching reinstatement records.'),
             guidance: z.string().describe('Verification or recovery steps for this identifier.'),
           })
           .describe('One exact screening result.'),

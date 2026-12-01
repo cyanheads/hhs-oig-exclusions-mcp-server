@@ -130,6 +130,9 @@ function* fullWidthRows(index: Index, supplied: string): Iterable<NameRow> {
   for (const [published, group] of index.fullWidthEntities) {
     if (tokens.startsWith(published)) yield* group;
   }
+  for (const [published, group] of index.fullWidthTokenPrefixes) {
+    if (tokens === published || tokens.startsWith(`${published} `)) yield* group;
+  }
 }
 
 function strictRows(index: Index, query: NameParty, supplied: string): readonly NameRow[] {
@@ -204,7 +207,14 @@ function individualCandidates(
     for (const [first, rows] of firstNames) {
       if (!first) continue;
       const initial = first.length === 1 && queryFirst.length > 1 && queryFirst.startsWith(first);
-      const firstScore = initial ? jaroWinkler(queryFirst, first) : fieldScore(queryFirst, first);
+      const part =
+        queryFirst.length > 1 && first.includes(' ') && first.split(' ').includes(queryFirst);
+      const firstField = part ? 'first_name_part' : initial ? 'first_initial' : 'first_name';
+      const firstScore = part
+        ? 1
+        : initial
+          ? jaroWinkler(queryFirst, first)
+          : fieldScore(queryFirst, first);
       const mode = queryLast === last && queryFirst === first ? 'strict' : 'fuzzy';
       const baseline = initial || firstScore >= threshold;
       const splitFirstScore = split ? fieldScore(split.first, first) : 0;
@@ -212,7 +222,7 @@ function individualCandidates(
       if (!baseline && splitFirstScore < threshold && !matchFromMiddle) continue;
       if (mode === 'strict' || (splitFirstScore < threshold && !matchFromMiddle)) {
         const similarity = { last: surname.score, first: firstScore };
-        const fields = [surname.field, initial ? 'first_initial' : 'first_name'];
+        const fields = [surname.field, firstField];
         for (const row of rows) candidates.push({ row, mode, similarity, fields });
         continue;
       }
@@ -225,7 +235,7 @@ function individualCandidates(
         const middleScore =
           matchFromMiddle && middle.length > 1 ? fieldScore(queryFirst, middle) : 0;
         let score = firstScore;
-        let field = initial ? 'first_initial' : 'first_name';
+        let field = firstField;
         if (splitScore >= threshold && splitScore > score) {
           score = splitScore;
           field = 'given_name_split';

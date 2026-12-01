@@ -113,18 +113,293 @@ describe('screening regressions', () => {
   type NameInput = z.input<typeof screenNameTool.input>['parties'][number];
   type IdentifierInput = z.input<typeof screenIdentifierTool.input>['identifiers'][number];
 
-  async function publish(rows: Parameters<ReturnType<typeof fakeLeie>['replace']>[0]) {
+  type ActiveRows = Parameters<ReturnType<typeof fakeLeie>['replace']>[0];
+
+  async function publish(
+    rows: ActiveRows,
+    reinstatements: ActiveRows = [{ BUSNAME: 'THE SYNTHETIC HOME HEALTH STOR' }],
+  ) {
     const upstream = fakeLeie();
     upstream.replace(rows);
-    upstream.replaceNovemberReinstatements([
-      { BUSNAME: 'THE SYNTHETIC HOME HEALTH STOR', REINDATE: '20261103' },
-    ]);
+    upstream.replaceNovemberReinstatements(
+      reinstatements.map((row) => ({ ...row, REINDATE: '20261103' })),
+    );
     await refreshMirror(config, 'init', new AbortController().signal);
   }
 
   async function screen(parties: NameInput[]) {
     return screenNameTool.output.parse(success(await runToolContract(screenNameTool, { parties })));
   }
+
+  it('keeps full given names exact and interior entity initials meaningful', async () => {
+    const rows = [
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'MI OK', MIDNAME: 'SONG' },
+      { BUSNAME: 'SYNTHETIC P C VENTURES' },
+      { BUSNAME: 'THE INC' },
+    ];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { ...party, first_name: 'Mi Ok' },
+      { ...party, first_name: 'M', middle_name: 'Song' },
+      { kind: 'entity', name: 'Synthetic Ventures' },
+      { kind: 'entity', name: 'Synthetic P C Ventures' },
+      { kind: 'entity', name: 'The Inc.' },
+    ]);
+    expect(results).toMatchObject([
+      {
+        hits: [{ name: 'MI OK SONG SYNTHWICK', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'MI OK SONG SYNTHWICK' }],
+      },
+      { hits: [], reinstated: [] },
+      { hits: [{ match: { mode: 'fuzzy' } }], reinstated: [] },
+      {
+        hits: [{ name: 'SYNTHETIC P C VENTURES', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'SYNTHETIC P C VENTURES' }],
+      },
+      { hits: [{ name: 'THE INC', match: { mode: 'strict' } }], reinstated: [{ name: 'THE INC' }] },
+    ]);
+  });
+
+  it('matches whole tokens of a compound published FIRSTNAME as paged active candidates', async () => {
+    const rows = [
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'LEE', MIDNAME: 'ANN' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'LEE ANNA' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'MI OK', MIDNAME: 'SONG' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'O BERGAMOT' },
+      ...Array.from({ length: 20 }, (_, index) => ({
+        LASTNAME: 'SYNTHWICK',
+        FIRSTNAME: `MI SYNTH${index}`,
+      })),
+    ];
+    await publish(rows, rows);
+
+    const { results } = await screen([
+      { ...party, first_name: 'Lee', middle_name: 'Anna' },
+      { ...party, first_name: 'Lee' },
+      { ...party, first_name: 'Anna' },
+      { ...party, first_name: 'Mi', middle_name: 'Ok' },
+      { ...party, first_name: 'Mi' },
+      { ...party, first_name: 'M', middle_name: 'Song' },
+      { ...party, first_name: 'O' },
+      { ...party, first_name: 'Okra' },
+      { ...party, first_name: 'Ok', last_name: 'Unrelated' },
+    ]);
+    const part = { mode: 'fuzzy', fields_matched: ['last_name', 'first_name_part'] };
+    const lee = {
+      hits: [
+        { name: 'LEE ANN SYNTHWICK', match: { mode: 'strict' } },
+        { name: 'LEE ANNA SYNTHWICK', match: part },
+      ],
+      reinstated: [{ name: 'LEE ANN SYNTHWICK' }],
+    };
+    expect(results).toMatchObject([
+      lee,
+      lee,
+      { hits: [{ name: 'LEE ANNA SYNTHWICK', match: part }], reinstated: [] },
+      {
+        total: 21,
+        next_offset: 10,
+        hits: [
+          { name: 'MI OK SONG SYNTHWICK', match: part },
+          ...Array.from({ length: 9 }, () => ({ match: part })),
+        ],
+        reinstated: [],
+      },
+      { total: 21, next_offset: 10, reinstated: [] },
+      { total: 0, hits: [], reinstated: [] },
+      { total: 0, hits: [], reinstated: [] },
+      { total: 0, hits: [], reinstated: [] },
+      { total: 0, hits: [], reinstated: [] },
+    ]);
+
+    const names = new Set<string>();
+    let offset = 0;
+    for (const next of [10, 20, null]) {
+      const result = (await screen([{ ...party, first_name: 'Mi', offset }])).results[0];
+      if (result?.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result).toMatchObject({ total: 21, next_offset: next, reinstated: [] });
+      for (const hit of result.hits) names.add(hit.name);
+      offset = next ?? 30;
+    }
+    expect(names.size).toBe(21);
+    expect((await screen([{ ...party, first_name: 'Mi', offset }])).results[0]).toMatchObject({
+      total: 21,
+      hits: [],
+      next_offset: null,
+      notice: expect.stringContaining('no further'),
+    });
+  });
+
+  it('equates ampersands and AND in ordinary and full-width entity matches', async () => {
+    const ampersand = 'A & H VITAMINS SUPPLY CORP';
+    const conjunction = 'Q AND Z FLATWARE CORP';
+    const cutAmpersand = 'SYNTHWIDE A & H SUPPLIES, INC.';
+    const cutConjunction = 'SYNTHWIDE Z AND Q MERCANTILE C';
+    const cutAtA = 'SYNTHWIDE INVENTORY SUPPLIES A';
+    const cutAtAn = 'SYNTHWIDE SYNTHETIC STOCKS, AN';
+    const short = 'SYNTHWIDE K & M SUPPLY BUILD';
+    expect(cutAmpersand).toHaveLength(30);
+    expect(cutConjunction).toHaveLength(30);
+    expect(cutAtA).toHaveLength(30);
+    expect(cutAtAn).toHaveLength(30);
+    expect(short).toHaveLength(28);
+    const strictNames = [ampersand, conjunction, cutAmpersand, cutConjunction, cutAtA, cutAtAn];
+    const rows = [...strictNames, short].map((BUSNAME) => ({ BUSNAME }));
+    await publish(rows, rows);
+
+    const { results } = await screen([
+      { kind: 'entity', name: 'A and H Vitamins Supply Corp' },
+      { kind: 'entity', name: 'Q & Z Flatware Corp' },
+      { kind: 'entity', name: 'Synthwide A and H Supplies, Inc. of Seattle' },
+      { kind: 'entity', name: 'Synthwide Z & Q Mercantile Company of Seattle' },
+      { kind: 'entity', name: 'Synthwide Inventory Supplies and Equipment' },
+      { kind: 'entity', name: 'Synthwide Synthetic Stocks & Bonds' },
+      { kind: 'entity', name: 'Synthwide K and M Supply Building of Seattle' },
+      { kind: 'entity', name: 'Synthwide A and H Supplies Partners of Seattle' },
+    ]);
+    for (const [index, name] of strictNames.entries()) {
+      const result = results[index];
+      if (result?.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits[0]).toMatchObject({
+        name,
+        match: { mode: 'strict', fields_matched: [index < 2 ? 'name' : 'name_truncated'] },
+      });
+      expect(result.reinstated).toMatchObject([{ name }]);
+    }
+    for (const result of results.slice(strictNames.length)) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits.every(({ match }) => match.mode === 'fuzzy')).toBe(true);
+      expect(result.reinstated).toEqual([]);
+    }
+  });
+
+  it('refuses ampersand-only names and preserves a literal AND name', async () => {
+    const rows = [{ BUSNAME: 'AND' }, { BUSNAME: 'A & H VITAMINS SUPPLY' }];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'entity', name: '&' },
+      { kind: 'entity', name: '& INC' },
+      { kind: 'entity', name: 'AND' },
+      { kind: 'entity', name: 'AND LLC' },
+    ]);
+    const refused = {
+      status: 'refused',
+      reason: 'missing_name',
+      notice: expect.stringContaining('letter or digit'),
+    };
+    const literal = {
+      query: { name: 'AND' },
+      total: 1,
+      hits: [{ name: 'AND', match: { mode: 'strict' } }],
+      reinstated: [{ name: 'AND' }],
+    };
+    expect(results).toMatchObject([refused, refused, literal, literal]);
+  });
+
+  it.each(['PC', 'PA', 'LLC', 'LLP', 'PLLC', 'LP'])(
+    'matches plain, dotted, spaced, and omitted trailing %s on both sides',
+    async (designation) => {
+      const dotted = `${[...designation].join('.')}.`;
+      const spaced = [...designation].join(' ');
+      const names = [
+        `SYNTHETIC CLINIC, ${dotted}`,
+        `SYNTHETIC APOTHECARY ${spaced}`,
+        `SYNTHETIC OPTICS ${designation}`,
+      ];
+      const rows = names.map((BUSNAME) => ({ BUSNAME }));
+      await publish(rows, rows);
+      const { results } = await screen([
+        { kind: 'entity', name: `Synthetic Clinic ${designation}` },
+        { kind: 'entity', name: `Synthetic Apothecary ${dotted}` },
+        { kind: 'entity', name: `Synthetic Optics ${spaced}` },
+        { kind: 'entity', name: 'Synthetic Clinic' },
+        { kind: 'entity', name: 'Synthetic Apothecary' },
+        { kind: 'entity', name: 'Synthetic Optics' },
+      ]);
+      for (const [index, result] of results.entries()) {
+        const name = names[index % names.length];
+        if (result.status !== 'screened') throw new Error('Expected a screened result.');
+        expect(result.hits[0]).toMatchObject({ name, match: { mode: 'strict' } });
+        expect(result.reinstated).toMatchObject([{ name }]);
+      }
+    },
+  );
+
+  it('matches alternate designation spelling at the original field boundary', async () => {
+    const plain = 'SYNTHWIDE APOTHECARY GROUP PC.';
+    const spaced = 'SYNTHWIDE CLOTHIERS GROUP P C.';
+    expect(plain).toHaveLength(30);
+    expect(spaced).toHaveLength(30);
+    const rows = [plain, spaced].map((BUSNAME) => ({ BUSNAME }));
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'entity', name: 'Synthwide Apothecary Group, P.C. of Seattle' },
+      { kind: 'entity', name: 'Synthwide Clothiers Group PC of Seattle' },
+      { kind: 'entity', name: 'Synthwide Apothecary Group P Crafts of Seattle' },
+      { kind: 'entity', name: 'Synthwide Clothiers Group P Crafts of Seattle' },
+      { kind: 'entity', name: 'Synthwide Clothiers Group Partners of Seattle' },
+    ]);
+    for (const [index, name] of [plain, spaced].entries()) {
+      const result = results[index];
+      if (result?.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits[0]).toMatchObject({
+        name,
+        match: { mode: 'strict', fields_matched: ['name_truncated'] },
+      });
+      expect(result.reinstated).toMatchObject([{ name }]);
+    }
+    for (const result of results.slice(2)) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits.every(({ match }) => match.mode === 'fuzzy')).toBe(true);
+      expect(result.reinstated).toEqual([]);
+    }
+  });
+
+  it('keeps partial legal designation evidence across plain and dotted field boundaries', async () => {
+    const dotted = 'SYNTHWIDE LANTERN PRACTICE L.L';
+    const plain = 'SYNTHWIDE LANTERN PRACTICES LL';
+    expect(dotted).toHaveLength(30);
+    expect(plain).toHaveLength(30);
+    const rows = [dotted, plain].map((BUSNAME) => ({ BUSNAME }));
+    await publish(rows, rows);
+
+    const { results } = await screen([
+      { kind: 'entity', name: 'Synthwide Lantern Practice LLC of Seattle' },
+      { kind: 'entity', name: 'Synthwide Lantern Practices L.L.C. of Seattle' },
+      { kind: 'entity', name: 'Synthwide Lantern Practice Lloyd of Seattle' },
+      { kind: 'entity', name: 'Synthwide Lantern Practices L. Lloyd of Seattle' },
+      { kind: 'entity', name: 'Synthwide Lantern Practice L C Corners of Seattle' },
+    ]);
+    for (const [index, name] of [dotted, plain].entries()) {
+      const result = results[index];
+      if (result?.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits[0]).toMatchObject({
+        name,
+        match: { mode: 'strict', fields_matched: ['name_truncated'] },
+      });
+      expect(result.reinstated).toMatchObject([{ name }]);
+    }
+    for (const result of results.slice(2)) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits.every(({ match }) => match.mode === 'fuzzy')).toBe(true);
+      expect(result.reinstated).toEqual([]);
+    }
+  });
+
+  it('keeps the prior width and fuzzy similarity for a long ordinary entity name', async () => {
+    const name = 'SYNTHETIC APOTHECARY SUPPLY RX';
+    await publish([{ BUSNAME: name }]);
+    const { results } = await screen([
+      { kind: 'entity', name: 'Synthetic Apothecary Supply Fittings for Vermont' },
+    ]);
+    expect(results).toMatchObject([
+      {
+        query: { name: 'SYNTHETIC APOTHECARY SUPPLY FI' },
+        hits: [{ name, match: { mode: 'fuzzy', similarity: { name: 0.9733333333333334 } } }],
+        reinstated: [],
+      },
+    ]);
+  });
 
   it('uses split given names and an initial-only row’s full middle name in standard mode', async () => {
     await publish([
