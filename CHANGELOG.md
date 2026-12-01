@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.0](changelog/0.3.x/0.3.0.md) — 2026-12-01
+
+Browse retained LEIE reinstatements and match more individual and business name variants during screening.
+
 ## [0.2.0](changelog/0.2.x/0.2.0.md) — 2026-11-30
 
 Screen more LEIE name variants, page through candidates, and find active exclusions by OIG action month.

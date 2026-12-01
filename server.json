@@ -7,7 +7,7 @@
     "url": "https://github.com/cyanheads/hhs-oig-exclusions-mcp-server",
     "source": "github"
   },
-  "version": "0.2.0",
+  "version": "0.3.0",
   "remotes": [
     {
       "type": "streamable-http",
@@ -20,7 +20,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/hhs-oig-exclusions-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "environmentVariables": [
         {
           "name": "MCP_LOG_LEVEL",
@@ -52,7 +52,7 @@
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@cyanheads/hhs-oig-exclusions-mcp-server",
       "runtimeHint": "npx",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "environmentVariables": [
         {
           "name": "MCP_TRANSPORT_TYPE",
