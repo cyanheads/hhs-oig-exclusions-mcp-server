@@ -1,6 +1,6 @@
 {
   "name": "hhs-oig-exclusions-mcp-server",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Screen people and businesses on the HHS OIG LEIE by name, NPI, or UPIN. Browse active exclusions and retained reinstatements via MCP. STDIO or Streamable HTTP.",
   "author": {
     "name": "cyanheads",

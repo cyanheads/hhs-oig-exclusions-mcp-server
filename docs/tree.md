@@ -1,6 +1,6 @@
 # hhs-oig-exclusions-mcp-server - Directory Structure
 
-Generated on: 2026-12-01 17:12:31
+Generated on: 2026-12-10 15:56:09
 
 ```text
 hhs-oig-exclusions-mcp-server/
@@ -206,6 +206,7 @@ hhs-oig-exclusions-mcp-server/
 │   ├── mcp-server/
 │   │   ├── additions-contract.test.ts
 │   │   ├── discovery-contract.test.ts
+│   │   ├── grouped-discovery.test.ts
 │   │   ├── reference-discovery.test.ts
 │   │   └── screening-contract.test.ts
 │   ├── mirror/
