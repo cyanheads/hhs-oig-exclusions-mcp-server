@@ -40,7 +40,7 @@ export const discoveryInput = {
     .int()
     .nonnegative()
     .default(0)
-    .describe('Zero-based offset among visible rows. Pass next_offset to continue.'),
+    .describe('Zero-based offset among visible rows or groups. Pass next_offset to continue.'),
   snapshot_id: z
     .string()
     .optional()

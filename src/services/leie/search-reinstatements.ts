@@ -2,10 +2,11 @@
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
 import type { ReinstatementFilters, SnapshotReader } from '../mirror/mirror-types.js';
 import { downloadsUrl, verifyCandidate } from './authority-reference.js';
-import { resolveCategory, resolveExclusionType } from './discovery-filters.js';
-import { projectReinstatements, snapshotResponse } from './response.js';
+import { categoryMatchedIn, resolveCategory, resolveExclusionType } from './discovery-filters.js';
+import { emptyGroupNotice, projectReinstatements, snapshotResponse } from './response.js';
 
 interface SearchInput extends ReinstatementFilters {
+  group_by?: ('supplement_month' | 'exclusion_type')[] | undefined;
   limit: number;
   offset: number;
   snapshot_id?: string | undefined;
@@ -18,7 +19,7 @@ export function searchReinstatements(
   piiRedacted: boolean,
   now = new Date(),
 ) {
-  const { offset, limit: requestedLimit, snapshot_id, ...filters } = input;
+  const { offset, limit: requestedLimit, snapshot_id, group_by, ...filters } = input;
   if (snapshot_id !== undefined && snapshot_id !== snapshot.metadata.snapshot_id) {
     throw validationError(
       'The snapshot_id does not match the current LEIE release. Restart at offset 0.',
@@ -53,11 +54,13 @@ export function searchReinstatements(
       ? undefined
       : resolveExclusionType(snapshot, filters.exclusion_type, 'reinstatements');
   const limit = Math.min(requestedLimit, 100);
-  const { rows, entityTotal, individualTotal, visibleTotal } = snapshot.searchReinstatements(
-    { ...filters, category: category?.category, exclusion_type: exclusionType?.code },
-    { offset, limit, includeIndividuals: !piiRedacted },
-  );
-  const hasMore = offset + rows.length < visibleTotal;
+  const { rows, entityTotal, individualTotal, visibleTotal, grouped } =
+    snapshot.searchReinstatements(
+      { ...filters, category: category?.category, exclusion_type: exclusionType?.code },
+      { offset, limit, includeIndividuals: !piiRedacted, groupBy: group_by },
+    );
+  const pageLength = grouped?.groups.length ?? rows.length;
+  const hasMore = offset + pageLength < (grouped?.total ?? visibleTotal);
   const messages = [
     `Results cover the retained OIG reinstatement supplements. Check mirror_status supplement_months for coverage. Verify identity and current eligibility with OIG. ${verifyCandidate} See ${downloadsUrl}.`,
   ];
@@ -69,8 +72,10 @@ export function searchReinstatements(
     messages.push(
       `Resolved the statutory citation to the published code "${exclusionType.publishedAs}".`,
     );
-  if (rows.length === 0) {
-    if (visibleTotal > 0)
+  if (pageLength === 0) {
+    if (grouped) {
+      messages.push(emptyGroupNotice(grouped.total, offset));
+    } else if (visibleTotal > 0)
       messages.push(
         `Offset ${offset} is past the last of ${visibleTotal} visible rows. Restart at offset 0 or use a lower offset.`,
       );
@@ -80,7 +85,7 @@ export function searchReinstatements(
       );
     else messages.push('No retained reinstatement rows match every supplied filter.');
   }
-  if (piiRedacted)
+  if (piiRedacted && !grouped)
     messages.push(
       'Individual reinstatements contribute to the total and are withheld from discovery pages.',
     );
@@ -94,8 +99,11 @@ export function searchReinstatements(
     offset,
     limit,
     has_more: hasMore,
-    next_offset: hasMore ? offset + rows.length : null,
-    reinstatements: projectReinstatements(snapshot, rows),
+    next_offset: hasMore ? offset + pageLength : null,
+    reinstatements: projectReinstatements(snapshot, rows, piiRedacted, (row) => ({
+      category_matched_in: categoryMatchedIn(row, category?.category),
+    })),
+    ...(grouped && { groups: grouped.groups }),
     notice: messages.join(' '),
   };
 }

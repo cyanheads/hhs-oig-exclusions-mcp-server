@@ -24,6 +24,13 @@ export function calendarDate(now: Date): string {
   return now.toISOString().slice(0, 10);
 }
 
+/** Explain an empty group page using the total before pagination. */
+export function emptyGroupNotice(total: number, offset: number): string {
+  return total === 0
+    ? 'No groups match every supplied filter.'
+    : `Offset ${offset} is past the last of the ${total} matching groups. Restart at offset 0 or use a lower offset.`;
+}
+
 /**
  * Version and freshness read from the same transaction as the result rows. From the 16th, a
  * snapshot not published that month is overdue: OIG's Exclusions FAQs say the LEIE is generally
@@ -74,18 +81,8 @@ function rowIdentity(row: ActiveRow) {
   };
 }
 
-/** An active candidate with fields explicitly selected for the serving mode. */
-export function projectActive(row: ActiveRow, piiRedacted: boolean, today: string) {
-  const waiver =
-    row.waiver_date || row.waiver_state
-      ? {
-          ...(row.waiver_date && { date: row.waiver_date }),
-          ...(row.waiver_state && { state: row.waiver_state }),
-        }
-      : null;
+function rowProfile(row: ActiveRow, piiRedacted: boolean) {
   return {
-    ...rowIdentity(row),
-    ...(row.added_in && { added_in: row.added_in }),
     general: row.general,
     ...(row.specialty && { specialty: row.specialty }),
     ...(row.npi && { npi: row.npi }),
@@ -98,15 +95,32 @@ export function projectActive(row: ActiveRow, piiRedacted: boolean, today: strin
       ...(row.address && { address: row.address }),
       ...(row.zip && { zip: row.zip }),
     }),
+  };
+}
+
+/** An active candidate with fields explicitly selected for the serving mode. */
+export function projectActive(row: ActiveRow, piiRedacted: boolean, today: string) {
+  const waiver =
+    row.waiver_date || row.waiver_state
+      ? {
+          ...(row.waiver_date && { date: row.waiver_date }),
+          ...(row.waiver_state && { state: row.waiver_state }),
+        }
+      : null;
+  return {
+    ...rowIdentity(row),
+    ...(row.added_in && { added_in: row.added_in }),
+    ...rowProfile(row, piiRedacted),
     waiver,
     future_effective: row.exclusion_date > today,
   };
 }
 
 /** Evidence from one reinstatement supplement. */
-function projectReinstatement(row: ReinstatementRow, sourceUrl: string) {
+function projectReinstatement(row: ReinstatementRow, sourceUrl: string, piiRedacted: boolean) {
   return {
     ...rowIdentity(row),
+    ...rowProfile(row, piiRedacted),
     reinstatement_date: row.reinstatement_date,
     supplement_month: row.supplement_month,
     source_url: sourceUrl,
@@ -114,13 +128,29 @@ function projectReinstatement(row: ReinstatementRow, sourceUrl: string) {
 }
 
 /** Project the separate reinstatement evidence and cite each retained supplement. */
-export function projectReinstatements(snapshot: SnapshotReader, rows: readonly ReinstatementRow[]) {
+export function projectReinstatements(
+  snapshot: Pick<SnapshotReader, 'supplements'>,
+  rows: readonly ReinstatementRow[],
+  piiRedacted: boolean,
+): ReturnType<typeof projectReinstatement>[];
+export function projectReinstatements<Fields extends object>(
+  snapshot: Pick<SnapshotReader, 'supplements'>,
+  rows: readonly ReinstatementRow[],
+  piiRedacted: boolean,
+  fields: (row: ReinstatementRow) => Fields,
+): (ReturnType<typeof projectReinstatement> & Fields)[];
+export function projectReinstatements<Fields extends object>(
+  snapshot: Pick<SnapshotReader, 'supplements'>,
+  rows: readonly ReinstatementRow[],
+  piiRedacted: boolean,
+  fields?: (row: ReinstatementRow) => Fields,
+) {
   if (rows.length === 0) return [];
   const supplementUrls = new Map(snapshot.supplements.map(({ month, url }) => [month, url]));
   return rows.map((row) => {
     const url = supplementUrls.get(row.supplement_month);
     if (!url) throw new Error('Reinstatement has no committed supplement.');
-    return projectReinstatement(row, url);
+    return { ...projectReinstatement(row, url, piiRedacted), ...fields?.(row) };
   });
 }
 

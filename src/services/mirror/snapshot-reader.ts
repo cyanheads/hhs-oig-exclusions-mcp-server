@@ -18,6 +18,8 @@ import type {
   CategoryCount,
   Dataset,
   DiscoveryFilters,
+  DiscoveryGroup,
+  DiscoveryGroupKey,
   DiscoveryPage,
   DiscoveryRows,
   IdentifierType,
@@ -36,6 +38,10 @@ const activeColumns = [...activeKeys, 'added_in'].join(', ');
 const reinstatementColumns = reinstatementKeys.join(', ');
 const names =
   'row_id, source_order, kind, last_name, first_name, middle_name, business_name, exclusion_date';
+
+interface GroupablePage extends DiscoveryPage {
+  groupBy?: readonly DiscoveryGroupKey[] | undefined;
+}
 
 /** Read coverage and latest independent check diagnostics from the surrounding transaction. */
 export function readStatus(db: Sqlite): MirrorStatus {
@@ -78,7 +84,7 @@ export function readStatus(db: Sqlite): MirrorStatus {
 function search(
   db: Sqlite,
   filters: DiscoveryFilters,
-  page: DiscoveryPage,
+  page: GroupablePage,
 ): DiscoveryRows<ActiveRow> {
   const predicates: string[] = [];
   const values: BindValue[] = [];
@@ -144,7 +150,7 @@ function exclusionTypes(db: Sqlite, dataset: Dataset): string[] {
     .map(({ exclusion_type }) => exclusion_type);
 }
 
-function searchReinstatements(db: Sqlite, filters: ReinstatementFilters, page: DiscoveryPage) {
+function searchReinstatements(db: Sqlite, filters: ReinstatementFilters, page: GroupablePage) {
   const predicates: string[] = [];
   const values: BindValue[] = [];
   const equalities = {
@@ -200,9 +206,12 @@ function readDiscoveryPage<Row extends ActiveRow>(
   order: string,
   predicates: readonly string[],
   values: BindValue[],
-  page: DiscoveryPage,
+  page: GroupablePage,
 ): DiscoveryRows<Row> {
   const where = predicates.length ? `WHERE ${predicates.join(' AND ')}` : '';
+  if (page.groupBy?.length) {
+    return readGroupedPage(db, dataset, where, values, page, [...new Set(page.groupBy)]);
+  }
   const counts = db
     .statement<{ kind: ActiveRow['kind']; total: number }>(
       `SELECT kind, count(*) AS total FROM ${dataset} ${where} GROUP BY kind`,
@@ -221,6 +230,63 @@ function readDiscoveryPage<Row extends ActiveRow>(
     )
     .all(...values, page.limit, page.offset);
   return { rows, individualTotal, entityTotal, visibleTotal };
+}
+
+function readGroupedPage(
+  db: Sqlite,
+  dataset: Dataset,
+  where: string,
+  values: BindValue[],
+  page: DiscoveryPage,
+  keys: readonly DiscoveryGroupKey[],
+): DiscoveryRows<never> {
+  const dimensions = keys.map((key) =>
+    key === 'exclusion_type' && dataset === 'active' ? DISCOVERY_KEYS.exclusion_type : key,
+  );
+  const select = dimensions.map((column, index) => `${column} AS ${keys[index]}`).join(', ');
+  const counted = db
+    .statement<DiscoveryGroup>(`
+    SELECT ${select}, count(*) FILTER (WHERE kind = 'entity') AS entities,
+      count(*) FILTER (WHERE kind = 'individual') AS individuals
+    FROM ${dataset} ${where}
+    GROUP BY ${dimensions.join(', ')}
+  `)
+    .all(...values);
+
+  const byKey = new Map<string, DiscoveryGroup>();
+  let entityTotal = 0;
+  let individualTotal = 0;
+  for (const group of counted) {
+    /** SQLite's lower() is ASCII-only. Use the same normalization as the authority filter. */
+    if (group.exclusion_type != null)
+      group.exclusion_type = normalizeDiscovery(group.exclusion_type);
+    const key = JSON.stringify(keys.map((field) => group[field]));
+    const existing = byKey.get(key);
+    if (existing) {
+      existing.entities += group.entities;
+      existing.individuals += group.individuals;
+    } else byKey.set(key, group);
+    entityTotal += group.entities;
+    individualTotal += group.individuals;
+  }
+  const groups = [...byKey.values()].sort((left, right) => {
+    for (const key of keys) {
+      const first = left[key];
+      const second = right[key];
+      if (first === second) continue;
+      if (first == null) return -1;
+      if (second == null) return 1;
+      return first < second ? -1 : 1;
+    }
+    return 0;
+  });
+  return {
+    rows: [],
+    entityTotal,
+    individualTotal,
+    visibleTotal: entityTotal + (page.includeIndividuals ? individualTotal : 0),
+    grouped: { groups: groups.slice(page.offset, page.offset + page.limit), total: groups.length },
+  };
 }
 
 /** Give the callback an explicitly scoped reader tied to this transaction. */

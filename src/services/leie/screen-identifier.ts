@@ -47,7 +47,7 @@ export function screenIdentifier(
     }
     const rows = snapshot.byIdentifier(type, identifier);
     const exclusions = rows.active.map((row) => projectActive(row, piiRedacted, today));
-    const reinstated = projectReinstatements(snapshot, rows.reinstatements);
+    const reinstated = projectReinstatements(snapshot, rows.reinstatements, piiRedacted);
     const status = exclusions.length
       ? ('listed' as const)
       : reinstated.length

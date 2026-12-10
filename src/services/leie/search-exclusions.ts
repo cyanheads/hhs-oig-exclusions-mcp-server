@@ -4,20 +4,18 @@
  */
 
 import { validationError } from '@cyanheads/mcp-ts-core/errors';
-import { normalizeDiscovery } from '../mirror/mirror-schema.js';
 import type { DiscoveryFilters, SnapshotReader } from '../mirror/mirror-types.js';
 import { faqUrl, verifyCandidate, waiverUrl } from './authority-reference.js';
-import { resolveCategory, resolveExclusionType } from './discovery-filters.js';
-import { calendarDate, projectActive, snapshotResponse } from './response.js';
+import { categoryMatchedIn, resolveCategory, resolveExclusionType } from './discovery-filters.js';
+import { calendarDate, emptyGroupNotice, projectActive, snapshotResponse } from './response.js';
 
 /** Validated active discovery filters plus page selectors. */
 export interface SearchInput extends DiscoveryFilters {
+  group_by?: ('added_in' | 'exclusion_type')[] | undefined;
   limit?: number | undefined;
   offset?: number | undefined;
   snapshot_id?: string | undefined;
 }
-
-const columnNames = ['general', 'specialty'] as const;
 
 /**
  * Explain a page without rows. A published release always has active rows, so an unfiltered
@@ -94,18 +92,18 @@ export function searchExclusions(
   const requestedLimit = input.limit ?? 25;
   const limit = Math.min(requestedLimit, 100);
   const offset = input.offset ?? 0;
-  const rows = snapshot.search(filters, { offset, limit, includeIndividuals: !piiRedacted });
-  const hasMore = offset + rows.active.length < rows.visibleTotal;
+  const rows = snapshot.search(filters, {
+    offset,
+    limit,
+    includeIndividuals: !piiRedacted,
+    groupBy: input.group_by,
+  });
+  const pageLength = rows.grouped?.groups.length ?? rows.active.length;
+  const hasMore = offset + pageLength < (rows.grouped?.total ?? rows.visibleTotal);
   const today = calendarDate(now);
   const exclusions = rows.active.map((row) => ({
     ...projectActive(row, piiRedacted, today),
-    category_matched_in:
-      filters.category === undefined
-        ? []
-        : columnNames.filter(
-            (column) =>
-              row[column] !== null && normalizeDiscovery(row[column]) === filters.category,
-          ),
+    category_matched_in: categoryMatchedIn(row, filters.category),
   }));
 
   const messages: string[] = [];
@@ -117,11 +115,17 @@ export function searchExclusions(
     messages.push(
       `Read category "${input.category}" as the published label "${resolvedCategory.publishedAs}", which OIG cuts at 20 characters.`,
     );
-  if (exclusions.length === 0) messages.push(emptyPageNotice(rows, offset, piiRedacted, filters));
+  if (pageLength === 0) {
+    messages.push(
+      rows.grouped
+        ? emptyGroupNotice(rows.grouped.total, offset)
+        : emptyPageNotice(rows, offset, piiRedacted, filters),
+    );
+  }
   messages.push(
     `Use oig_screen_name or oig_screen_identifier for screening. ${verifyCandidate} The LEIE omits CMS exclusions outside this OIG feed. See ${faqUrl}.`,
   );
-  if (piiRedacted)
+  if (piiRedacted && !rows.grouped)
     messages.push(
       'Individual exclusions contribute to the total and are withheld from discovery pages.',
     );
@@ -139,8 +143,9 @@ export function searchExclusions(
     offset,
     limit,
     has_more: hasMore,
-    next_offset: hasMore ? offset + rows.active.length : null,
+    next_offset: hasMore ? offset + pageLength : null,
     exclusions,
+    ...(rows.grouped && { groups: rows.grouped.groups }),
     notice: messages.join(' '),
   };
 }

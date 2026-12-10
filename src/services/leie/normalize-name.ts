@@ -13,6 +13,20 @@ const designations = new Set([
   'LTD',
   ...abbreviatedDesignations,
 ]);
+const expandedDesignations = (
+  [
+    ['PROFESSIONAL LIMITED LIABILITY COMPANY', 'PLLC'],
+    ['LIMITED LIABILITY COMPANY', 'LLC'],
+    ['LIMITED LIABILITY PARTNERSHIP', 'LLP'],
+    ['PROFESSIONAL CORPORATION', 'PC'],
+    ['PROFESSIONAL ASSOCIATION', 'PA'],
+    ['LIMITED PARTNERSHIP', 'LP'],
+    ['INCORPORATED', 'INC'],
+    ['COMPANY', 'CO'],
+    ['LIMITED', 'LTD'],
+  ] as const
+).map(([form, name]) => ({ form, name, words: form.split(' ') }));
+const expandedForms = new Set<string>(expandedDesignations.map(({ form }) => form));
 const maxDesignationLetters = Math.max(
   ...Array.from(abbreviatedDesignations, (name) => name.length),
 );
@@ -62,21 +76,30 @@ function trailingDesignation(tokens: readonly string[], end: number) {
   return designation;
 }
 
-function entityNameEnd(tokens: readonly string[]): number {
+function expandedDesignationStart(tokens: readonly string[], end: number): number | undefined {
+  for (const { words } of expandedDesignations) {
+    const start = end - words.length;
+    if (start >= 0 && words.every((word, index) => word === tokens[start + index])) return start;
+  }
+  return undefined;
+}
+
+function entityNameEnd(tokens: readonly string[], stripExpanded = false): number {
   let end = tokens.length;
-  for (
-    let suffix = trailingDesignation(tokens, end);
-    suffix;
-    suffix = trailingDesignation(tokens, end)
-  ) {
-    end = suffix.start;
+  while (end > 0) {
+    const expanded = stripExpanded ? expandedDesignationStart(tokens, end) : undefined;
+    if (expanded === 0) break;
+    const start = expanded ?? trailingDesignation(tokens, end)?.start;
+    if (start === undefined) break;
+    if (stripExpanded && start === 0) return entityNameEnd(tokens);
+    end = start;
   }
   return end;
 }
 
-function normalizedEntity(value: string, keepDesignations: boolean): string {
+function normalizedEntity(value: string, keepDesignations: boolean, stripExpanded = false): string {
   let tokens: string[] = foldName(value).match(/[A-Z0-9]+|&/g) ?? [];
-  let end = entityNameEnd(tokens);
+  let end = entityNameEnd(tokens, stripExpanded);
   let start = entityNameStart(tokens, end);
   const hasName = tokens.some(
     (token, index) => index >= start && index < end && token !== '&' && token !== 'AND',
@@ -87,10 +110,75 @@ function normalizedEntity(value: string, keepDesignations: boolean): string {
   } else if (tokens.includes('&')) {
     // Keep a literal AND name and refuse punctuation with no name after suffix stripping.
     tokens = tokens.filter((token) => token !== '&');
-    end = entityNameEnd(tokens);
+    end = entityNameEnd(tokens, stripExpanded);
     start = entityNameStart(tokens, end);
   }
   return tokens.slice(start, keepDesignations ? undefined : end).join(' ');
+}
+
+/** Keep word boundaries except between adjacent alphabetic initials. */
+export function entityVariantTokens(value: string): string {
+  const tokens = value.split(' ');
+  const parts: string[] = [];
+  let initials: string[] = [];
+  for (const [index, token] of tokens.entries()) {
+    if (
+      token === '&' &&
+      tokens[index - 1] &&
+      tokens[index - 1] !== '&' &&
+      tokens[index + 1] &&
+      tokens[index + 1] !== '&'
+    )
+      continue;
+    if (token.length === 1 && token >= 'A' && token <= 'Z') {
+      initials.push(token);
+      continue;
+    }
+    if (initials.length) {
+      parts.push(initials.join(''));
+      initials = [];
+    }
+    parts.push(token);
+  }
+  if (initials.length) parts.push(initials.join(''));
+  return parts.join(' ');
+}
+
+/** Preserve legal designation boundaries where a source-width prefix ends. */
+export function entityPrefixVariant(value: string): string {
+  const tokens = value.split(' ');
+  const suffix = trailingDesignation(tokens, tokens.length);
+  if (!suffix?.start) return entityVariantTokens(value);
+  return `${entityVariantTokens(tokens.slice(0, suffix.start).join(' '))} ${suffix.name}`;
+}
+
+/** Preserve explicit designations even when a caller supplies words beyond the source width. */
+export function entityQueryPrefixVariants(value: string): string[] {
+  const tokens = value.split(' ');
+  const variants = new Set([entityVariantTokens(value)]);
+  for (let end = 2; end <= tokens.length; end++) {
+    const suffix = trailingDesignation(tokens, end);
+    if (!suffix?.start) continue;
+    const head = entityVariantTokens(tokens.slice(0, suffix.start).join(' '));
+    if (head.length >= widths.entity) break;
+    const tail = entityVariantTokens(tokens.slice(end).join(' '));
+    variants.add(tail ? `${head} ${suffix.name} ${tail}` : `${head} ${suffix.name}`);
+  }
+  return [...variants];
+}
+
+/** Alternate whole-name key; the ordinary key still drives the query echo and fuzzy matching. */
+export function entityVariantKey(value: string): string {
+  return entityVariantTokens(normalizedEntity(value, false, true));
+}
+
+/** A complete trailing qualifier requires a whole-token match in the alternate prefix path. */
+export function endsWithEntityDesignation(published: string): boolean {
+  const tokens = published.split(' ');
+  return (
+    trailingDesignation(tokens, tokens.length) !== undefined ||
+    expandedDesignationStart(tokens, tokens.length) !== undefined
+  );
 }
 
 /** The other spelling of a complete legal designation at a published field boundary. */
@@ -129,6 +217,35 @@ export function* completeEntityPrefixes(published: string): Iterable<string> {
       yield `${stem} ${[...designation].join(' ')}`;
     }
   }
+}
+
+/** Complete a known long-form qualifier or map a complete qualifier to its other spelling. */
+export function* expandedEntityPrefixes(published: string): Iterable<string> {
+  const tokens = published.split(' ');
+  const suffix = trailingDesignation(tokens, tokens.length);
+  for (const { form, name, words } of expandedDesignations) {
+    if (suffix?.start && suffix.name === name) {
+      yield [...tokens.slice(0, suffix.start), form].join(' ');
+    }
+    for (let count = 1; count <= Math.min(words.length, tokens.length - 1); count++) {
+      const start = tokens.length - count;
+      const fragment = tokens.slice(start).join(' ');
+      if (fragment.length < 2 || !form.startsWith(fragment)) continue;
+      if (fragment !== form && expandedForms.has(fragment)) continue;
+      const stem = tokens.slice(0, start).join(' ');
+      yield `${stem} ${form}`;
+      yield `${stem} ${name}`;
+    }
+  }
+}
+
+/** Longer legal qualifiers that begin with the complete qualifier at this boundary. */
+export function longerQualifierTails(prefix: string): string[] {
+  const complete = expandedDesignations.find(({ form }) => prefix.endsWith(` ${form}`));
+  if (!complete) return [];
+  return expandedDesignations
+    .filter(({ form }) => form.startsWith(`${complete.form} `))
+    .map(({ form }) => form.slice(complete.form.length));
 }
 
 /** Normalize one name in isolation. The input remains available for source display. */

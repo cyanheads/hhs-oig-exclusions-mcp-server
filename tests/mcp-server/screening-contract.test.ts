@@ -14,7 +14,7 @@ import { searchExclusionsTool } from '../../src/mcp-server/tools/definitions/sea
 import { refreshMirror } from '../../src/services/mirror/refresh-mirror.js';
 import { closeServingMirror } from '../../src/services/mirror/serving-mirror.js';
 import { openSqlite } from '../../src/services/mirror/sqlite.js';
-import { activeRows, address, fakeLeie, npi } from '../helpers/synthetic-leie.js';
+import { activeRows, address, fakeLeie, npi, person } from '../helpers/synthetic-leie.js';
 
 let config: ServerConfig;
 vi.mock('../../src/config/server-config.js', () => ({ getServerConfig: () => config }));
@@ -106,6 +106,11 @@ describe('cold and unavailable mirrors', () => {
     const result = await runToolContract(searchExclusionsTool, {});
     failure(result, -32010, 'mirror_unavailable', /mirror (directory|remains)/);
     expect(JSON.stringify(result)).not.toContain(config.mirrorDir);
+    const nameResult = await runToolContract(screenNameTool, {
+      parties: [{ kind: 'entity', name: 'A&B Inc' }],
+    });
+    failure(nameResult, -32010, 'mirror_unavailable', /mirror (directory|remains)/);
+    expect(JSON.stringify(nameResult)).not.toContain(config.mirrorDir);
   });
 });
 
@@ -130,6 +135,42 @@ describe('screening regressions', () => {
   async function screen(parties: NameInput[]) {
     return screenNameTool.output.parse(success(await runToolContract(screenNameTool, { parties })));
   }
+
+  it('preserves exact business evidence, literal long-form names, and ordinary fuzzy ranking', async () => {
+    const rows = [
+      'DC CENTER INC',
+      'DC PAIN CENTER INC',
+      'COMPANY',
+      'PROFESSIONAL MEDICAL TRANSPORT',
+    ].map((BUSNAME) => ({ BUSNAME }));
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'entity', name: 'DC Center, Inc.' },
+      { kind: 'entity', name: 'Company' },
+      { kind: 'entity', name: 'Professional Medical Transport' },
+      { kind: 'entity', name: 'Professional Medical Transport', match_mode: 'prefix' },
+    ]);
+    expect(results).toMatchObject([
+      {
+        query: { name: 'DC CENTER' },
+        hits: [
+          {
+            name: 'DC CENTER INC',
+            match: { mode: 'strict', similarity: { name: 1 }, fields_matched: ['name'] },
+          },
+          { name: 'DC PAIN CENTER INC', match: { mode: 'fuzzy', fields_matched: ['name_tokens'] } },
+        ],
+        reinstated: [{ name: 'DC CENTER INC' }],
+      },
+      { query: { name: 'COMPANY' }, hits: [{ name: 'COMPANY', match: { mode: 'strict' } }] },
+      { hits: [{ name: 'PROFESSIONAL MEDICAL TRANSPORT', match: { mode: 'strict' } }] },
+      {
+        status: 'refused',
+        reason: 'invalid_match_mode',
+        notice: expect.stringContaining('standard mode'),
+      },
+    ]);
+  });
 
   it('keeps full given names exact and interior entity initials meaningful', async () => {
     const rows = [
@@ -294,6 +335,178 @@ describe('screening regressions', () => {
       reinstated: [{ name: 'AND' }],
     };
     expect(results).toMatchObject([refused, refused, literal, literal]);
+  });
+
+  it('finds omitted connectors in either dataset and preserves published qualifiers', async () => {
+    const cut = 'SYNTHWIDE A & H SUPPLIES, INC.';
+    expect(cut).toHaveLength(30);
+    const examples = ['A B INC', 'X & Z LLC', 'STOCKS & BONDS', cut];
+    const rows = examples.map((BUSNAME) => ({ BUSNAME }));
+    await publish(rows, rows);
+    const { results } = await screen([
+      ...[
+        'A&B, Inc.',
+        'X Z LLC',
+        'Stocks Bonds',
+        'Synthwide A H Supplies Inc of Seattle',
+        'Stocks AND Bonds',
+        'StocksBonds',
+        'Synthwide A H Supplies Partners of Seattle',
+      ].map((name) => ({ kind: 'entity' as const, name })),
+    ]);
+    for (const [index, name] of [...examples, examples[2]].entries()) {
+      expect(results[index]).toMatchObject({
+        hits: [
+          {
+            name,
+            match: { mode: 'strict', fields_matched: [index === 3 ? 'name_truncated' : 'name'] },
+          },
+        ],
+        reinstated: [{ name }],
+      });
+    }
+    expect(results[0]?.query).toMatchObject({ name: 'A & B' });
+    for (const result of results.slice(5)) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits.every(({ match }) => match.mode === 'fuzzy')).toBe(true);
+      expect(result.reinstated).toEqual([]);
+    }
+  });
+
+  it.each([
+    ['INCORPORATED', 'INC'],
+    ['COMPANY', 'CO'],
+    ['LIMITED', 'LTD'],
+    ['LIMITED LIABILITY COMPANY', 'LLC'],
+    ['LIMITED LIABILITY PARTNERSHIP', 'LLP'],
+    ['PROFESSIONAL LIMITED LIABILITY COMPANY', 'PLLC'],
+    ['PROFESSIONAL CORPORATION', 'PC'],
+    ['PROFESSIONAL ASSOCIATION', 'PA'],
+    ['LIMITED PARTNERSHIP', 'LP'],
+  ])('matches trailing %s, %s and no designation', async (long, short) => {
+    const names = [`F ${long}`, `VR ${short}`];
+    const rows = names.map((BUSNAME) => ({ BUSNAME }));
+    await publish(rows, rows);
+    const { results } = await screen(
+      [`F ${short}`, `VR ${long}`, 'F', 'VR'].map((name) => ({ kind: 'entity' as const, name })),
+    );
+    for (const [index, result] of results.entries()) {
+      const name = names[index % names.length];
+      expect(result).toMatchObject({
+        hits: expect.arrayContaining([
+          expect.objectContaining({
+            name,
+            match: expect.objectContaining({ mode: 'strict' }),
+          }),
+        ]),
+        reinstated: [{ name }],
+      });
+    }
+  });
+
+  it('completes a source-width long form without overlooking a different qualifier', async () => {
+    const cut = 'SYNTHWIDE, PROFESSIONAL ASSOCI';
+    const short = 'OTHER PROFESSIONAL ASSOCIA';
+    expect(cut).toHaveLength(30);
+    const rows = [cut, short].map((BUSNAME) => ({ BUSNAME }));
+    await publish(rows, rows);
+    const { results } = await screen(
+      [
+        'Synthwide PA',
+        'Synthwide Professional Association',
+        'Synthwide Professional Corporation',
+        'Other Professional Association',
+      ].map((name) => ({ kind: 'entity' as const, name })),
+    );
+    for (const result of results.slice(0, 2)) {
+      expect(result).toMatchObject({
+        hits: [{ name: cut, match: { mode: 'strict', fields_matched: ['name_truncated'] } }],
+        reinstated: [{ name: cut }],
+      });
+    }
+    for (const result of results.slice(2)) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits.every(({ match }) => match.mode === 'fuzzy')).toBe(true);
+      expect(result.reinstated).toEqual([]);
+    }
+  });
+
+  it('keeps LIMITED distinct from a longer liability designation on the width path', async () => {
+    const cut = 'SYNTHWIDE LANTERN PRACTICE LTD';
+    expect(cut).toHaveLength(30);
+    const rows = [{ BUSNAME: cut }];
+    await publish(rows, rows);
+    const { results } = await screen(
+      [
+        'Synthwide Lantern Practice Limited of Seattle',
+        'Synthwide Lantern Practice Limited Liability Company of Seattle',
+      ].map((name) => ({ kind: 'entity' as const, name })),
+    );
+    expect(results[0]).toMatchObject({
+      hits: [{ name: cut, match: { mode: 'strict', fields_matched: ['name_truncated'] } }],
+      reinstated: [{ name: cut }],
+    });
+    const result = results[1];
+    if (result?.status !== 'screened') throw new Error('Expected a screened result.');
+    expect(result.hits.every(({ match }) => match.mode === 'fuzzy')).toBe(true);
+    expect(result.reinstated).toEqual([]);
+  });
+
+  it('keeps an initial apart from a spaced legal designation at the source width', async () => {
+    const cut = 'SYNTHWIDE HOME SERVICES, A P C';
+    expect(cut).toHaveLength(30);
+    const rows = [{ BUSNAME: cut }];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'entity', name: 'Synthwide Home Services APC Holdings' },
+      { kind: 'entity', name: 'Synthwide Home Services A P.C. Holdings' },
+    ]);
+    const [joinedStem, separatedDesignation] = results;
+    if (joinedStem?.status !== 'screened') throw new Error('Expected a screened result.');
+    expect(joinedStem.hits.every(({ match }) => match.mode !== 'strict')).toBe(true);
+    expect(joinedStem.reinstated).toEqual([]);
+    expect(separatedDesignation).toMatchObject({
+      hits: [{ name: cut, match: { mode: 'strict', fields_matched: ['name_truncated'] } }],
+      reinstated: [{ name: cut }],
+    });
+  });
+
+  it('joins dotted or spaced initials without coalescing published rows', async () => {
+    const cut = 'SYNTHWIDE D C SUPPLIES GROUP I';
+    expect(cut).toHaveLength(30);
+    const rows = ['P M O S LLC', 'JS ATLANTIC DENTAL PC', 'GS CARE CORP', 'G S CARE CORP', cut].map(
+      (BUSNAME) => ({ BUSNAME }),
+    );
+    await publish(rows, rows);
+    const { results } = await screen(
+      [
+        'PMOS LLC',
+        'J.S. Atlantic Dental, P.C.',
+        'GS Care Corp',
+        'Synthwide DC Supplies Group Inc.',
+        'Synthwide DC Supplies Group Partners',
+      ].map((name) => ({ kind: 'entity' as const, name })),
+    );
+    for (const [index, name] of ['P M O S LLC', 'JS ATLANTIC DENTAL PC'].entries()) {
+      expect(results[index]).toMatchObject({
+        hits: [{ name, match: { mode: 'strict' } }],
+        reinstated: [{ name }],
+      });
+    }
+    expect(results[2]).toMatchObject({
+      total: 2,
+      hits: ['GS CARE CORP', 'G S CARE CORP'].map((name) => ({ name, match: { mode: 'strict' } })),
+      reinstated: expect.arrayContaining(
+        [{ name: 'GS CARE CORP' }, { name: 'G S CARE CORP' }].map((entry) =>
+          expect.objectContaining(entry),
+        ),
+      ),
+    });
+    expect(results[3]).toMatchObject({
+      hits: [{ name: cut, match: { mode: 'strict', fields_matched: ['name_truncated'] } }],
+      reinstated: [{ name: cut }],
+    });
+    expect(results[4]).toMatchObject({ reinstated: [] });
   });
 
   it.each(['PC', 'PA', 'LLC', 'LLP', 'PLLC', 'LP'])(
@@ -576,6 +789,7 @@ describe('screening regressions', () => {
     config.redactPii = false;
     await publish([
       { BUSNAME: 'BLUE FOX' },
+      { BUSNAME: 'BLUE & FOX' },
       { BUSNAME: 'BLUE FROG' },
       ...Array.from({ length: 21 }, (_, index) => ({ BUSNAME: `FOX BLUE CLINIC ${index}` })),
       ...Array.from({ length: 21 }, (_, index) => ({
@@ -614,9 +828,9 @@ describe('screening regressions', () => {
       expect(beyond?.notice).not.toContain('No active-list candidates matched');
       return names;
     };
-    const names = await collect(business, 23, 11);
-    expect(names[0]).toBe('BLUE FOX');
-    expect(names.slice(1, -1)).toEqual(
+    const names = await collect(business, 24, 12);
+    expect(names.slice(0, 2)).toEqual(['BLUE FOX', 'BLUE & FOX']);
+    expect(names.slice(2, -1)).toEqual(
       Array.from({ length: 21 }, (_, i) => `FOX BLUE CLINIC ${i}`),
     );
     expect(names.at(-1)).toBe('BLUE FROG');
@@ -631,6 +845,89 @@ describe('screening regressions', () => {
     });
   });
 });
+
+it.each([true, false])(
+  'reports strict reinstatement corroboration without filtering candidates (redacted=%s)',
+  async (redactPii) => {
+    config.redactPii = redactPii;
+    const upstream = fakeLeie();
+    upstream.replaceNovemberReinstatements([
+      { ...person, REINDATE: '20261103' },
+      { LASTNAME: person.LASTNAME, FIRSTNAME: person.FIRSTNAME, STATE: 'OR', REINDATE: '20261104' },
+      { BUSNAME: 'Synthetic Reinstated', STATE: 'WA', CITY: 'SYNTH CITY', REINDATE: '20261103' },
+    ]);
+    await refreshMirror(config, 'init', new AbortController().signal);
+    const result = screenNameTool.output.parse(
+      success(
+        await runToolContract(screenNameTool, {
+          parties: [
+            { ...party, middle_name: 'T.', birth_year: 1980, state: 'OR', npi },
+            party,
+            { kind: 'entity', name: 'Synthetic Reinstated', state: 'WA', npi },
+            { ...party, first_name: 'Robit' },
+          ],
+        }),
+      ),
+    );
+    expect(result.results).toMatchObject([
+      {
+        reinstated: [
+          {
+            name: 'ROBOT SYNTHWICK',
+            corroboration: {
+              middle_name: 'not_on_file',
+              birth_year: 'not_on_file',
+              state: 'match',
+              npi: 'not_on_file',
+            },
+          },
+          {
+            name: 'ROBOT TEST SYNTHWICK',
+            birth_year: 1980,
+            npi,
+            state: 'WA',
+            corroboration: {
+              middle_name: 'initial_match',
+              birth_year: 'match',
+              state: 'mismatch',
+              npi: 'match',
+            },
+            ...(!redactPii && { dob: '1980-03-12', city: 'SYNTH CITY', address, zip: '07001' }),
+          },
+        ],
+      },
+      {
+        reinstated: [
+          { name: 'ROBOT SYNTHWICK' },
+          {
+            name: 'ROBOT TEST SYNTHWICK',
+            corroboration: {
+              middle_name: 'not_supplied',
+              birth_year: 'not_supplied',
+              state: 'not_supplied',
+              npi: 'not_supplied',
+            },
+          },
+        ],
+      },
+      {
+        reinstated: [
+          {
+            kind: 'entity',
+            city: 'SYNTH CITY',
+            corroboration: { state: 'match', npi: 'not_on_file' },
+          },
+        ],
+      },
+      { reinstated: [] },
+    ]);
+    const first = result.results[0];
+    if (redactPii && first?.status === 'screened') {
+      for (const field of ['dob', 'city', 'address', 'zip'])
+        expect(first.reinstated[1]).not.toHaveProperty(field);
+    }
+  },
+);
 
 describe('published LEIE', () => {
   let upstream: ReturnType<typeof fakeLeie>;

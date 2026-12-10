@@ -44,6 +44,26 @@ const identity = {
   exclusion_date: z.string().describe('Published effective date.'),
 };
 
+const profile = {
+  general: z.string().describe('General provider category at exclusion.'),
+  specialty: z.string().optional().describe('Published specialty label.'),
+  npi: z.string().optional().describe('National Provider Identifier on file.'),
+  upin: z.string().optional().describe('Legacy Unique Physician Identification Number on file.'),
+  birth_year: z.number().int().optional().describe('Published year of birth.'),
+  state: z.string().optional().describe('State or territory on file.'),
+  city: z.string().optional().describe('City on file when visible.'),
+  dob: z.string().optional().describe('Birth date available in full-detail mode.'),
+  address: z.string().optional().describe('Street address available in full-detail mode.'),
+  zip: z.string().optional().describe('Postal code available in full-detail mode.'),
+};
+
+/** Source columns used to match a category on a discovery row. */
+export const categoryMatch = z
+  .array(z.enum(['general', 'specialty']))
+  .describe(
+    'Source columns satisfying the category filter, or an empty array if no category was supplied.',
+  );
+
 export const activeRecord = z
   .object({
     ...identity,
@@ -53,16 +73,7 @@ export const activeRecord = z
       .describe(
         'OIG action month from a retained exclusion supplement, when the active row can be attributed unambiguously.',
       ),
-    general: z.string().describe('General provider category at exclusion.'),
-    specialty: z.string().optional().describe('Published specialty label.'),
-    npi: z.string().optional().describe('National Provider Identifier on file.'),
-    upin: z.string().optional().describe('Legacy Unique Physician Identification Number on file.'),
-    birth_year: z.number().int().optional().describe('Published year of birth.'),
-    state: z.string().optional().describe('State or territory on file.'),
-    city: z.string().optional().describe('City on file when visible.'),
-    dob: z.string().optional().describe('Birth date available in full-detail mode.'),
-    address: z.string().optional().describe('Street address available in full-detail mode.'),
-    zip: z.string().optional().describe('Postal code available in full-detail mode.'),
+    ...profile,
     waiver: z
       .object({
         date: z.string().optional().describe('Published waiver date.'),
@@ -81,6 +92,7 @@ export const activeRecord = z
 export const reinstatement = z
   .object({
     ...identity,
+    ...profile,
     reinstatement_date: z
       .string()
       .describe('Effective reinstatement date supplied in the supplement.'),

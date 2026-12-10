@@ -63,6 +63,19 @@ const rosterQuery = z
   .discriminatedUnion('kind', [individual, entity])
   .meta({ id: 'rosterQuery', description: 'Normalized roster entry.' });
 const compared = z.enum(['match', 'mismatch', 'not_on_file', 'not_supplied']);
+const corroboration = z
+  .object({
+    middle_name: z
+      .enum([...compared.options, 'initial_match'])
+      .optional()
+      .describe(
+        'Middle name comparison. initial_match marks an initial agreeing with a full middle name.',
+      ),
+    birth_year: compared.optional().describe('Birth year comparison.'),
+    state: compared.describe('State comparison.'),
+    npi: compared.describe('NPI comparison.'),
+  })
+  .describe('Agreement with supplied corroborators, which do not filter or rank candidates.');
 const hit = screeningRecords.active
   .extend({
     match: z
@@ -86,21 +99,7 @@ const hit = screeningRecords.active
           .describe(
             'Name fields or tokens that produced the candidate. given_name_split compares the supplied given names with FIRSTNAME and MIDNAME. first_name_from_middle marks a MIDNAME match when FIRSTNAME is an initial. first_name_part marks an exact multi-character token in a multi-word FIRSTNAME with a qualifying surname in standard active screening. name_truncated marks a business name that fills OIG’s 30-character field and begins the supplied name.',
           ),
-        corroboration: z
-          .object({
-            middle_name: z
-              .enum([...compared.options, 'initial_match'])
-              .optional()
-              .describe(
-                'Middle name comparison. initial_match marks an initial agreeing with a full middle name.',
-              ),
-            birth_year: compared.optional().describe('Birth year comparison.'),
-            state: compared.describe('State comparison.'),
-            npi: compared.describe('NPI comparison.'),
-          })
-          .describe(
-            'Agreement with supplied corroborators, which do not filter or rank candidates.',
-          ),
+        corroboration,
       })
       .describe('Evidence for the name match.'),
   })
@@ -172,7 +171,11 @@ export const screenNameTool = tool('oig_screen_name', {
                     'Offset for the next page of non-strict candidates, or null when exhausted.',
                   ),
                 reinstated: z
-                  .array(screeningRecords.reinstated)
+                  .array(
+                    screeningRecords.reinstated
+                      .extend({ corroboration })
+                      .describe('One strict reinstatement match with corroboration.'),
+                  )
                   .describe('Strict matches in retained reinstatement supplements.'),
               })
               .describe('Completed name screen.'),

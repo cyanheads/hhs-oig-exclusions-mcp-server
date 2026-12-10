@@ -7,7 +7,13 @@ import type { ActiveRow, NameRow, SnapshotReader } from '../mirror/mirror-types.
 import { validNpi } from './identifier.js';
 import { jaroWinkler } from './jaro-winkler.js';
 import { nameIndex } from './name-index.js';
-import { entityNameTokens, normalizeName, splitGivenName } from './normalize-name.js';
+import {
+  entityNameTokens,
+  entityQueryPrefixVariants,
+  entityVariantKey,
+  normalizeName,
+  splitGivenName,
+} from './normalize-name.js';
 import {
   calendarDate,
   projectActive,
@@ -125,24 +131,39 @@ function refuseReason(
  * Comparing normalized tokens with designations kept lets a cut-short name match a full legal name
  * written with different punctuation, while "…CARE INC" still rejects "…CARE PARTNERS".
  */
-function* fullWidthRows(index: Index, supplied: string): Iterable<NameRow> {
-  const tokens = entityNameTokens(supplied);
-  for (const [published, group] of index.fullWidthEntities) {
-    if (tokens.startsWith(published)) yield* group;
+function* fullWidthRows(
+  index: Index,
+  tokens: string,
+  variants: readonly string[],
+): Iterable<NameRow> {
+  function beginsWith(
+    value: string,
+    prefix: string,
+    wholeToken: boolean,
+    tails: readonly string[],
+  ): boolean {
+    const matches = wholeToken
+      ? value === prefix || value.startsWith(`${prefix} `)
+      : value.startsWith(prefix);
+    return (
+      matches &&
+      !tails.some((tail) => {
+        const longer = prefix + tail;
+        return value === longer || value.startsWith(`${longer} `);
+      })
+    );
   }
-  for (const [published, group] of index.fullWidthTokenPrefixes) {
-    if (tokens === published || tokens.startsWith(`${published} `)) yield* group;
+  for (const [published, entries] of index.entityPrefixes) {
+    for (const entry of entries) {
+      if (
+        beginsWith(tokens, published, entry.wholeToken, entry.longerQualifierTails) ||
+        variants.some((variant) =>
+          beginsWith(variant, entry.variant, entry.variantWholeToken, entry.longerQualifierTails),
+        )
+      )
+        yield entry.row;
+    }
   }
-}
-
-function strictRows(index: Index, query: NameParty, supplied: string): readonly NameRow[] {
-  if (query.kind === 'entity') {
-    const rows = new Set(index.entities.get(query.name ?? ''));
-    for (const row of fullWidthRows(index, supplied)) rows.add(row);
-    return [...rows];
-  }
-  if (!query.last_name || !query.first_name) return [];
-  return index.individuals.get(query.last_name)?.get(query.first_name) ?? [];
 }
 
 function fieldScore(query: string, source: string): number {
@@ -257,8 +278,27 @@ function individualCandidates(
   return candidates;
 }
 
-function entityCandidates(index: Index, query: string, supplied: string): Candidate[] {
-  const cutShort = new Set(fullWidthRows(index, supplied));
+type EntityKeys = { whole: string; prefix: string; prefixVariants: string[] };
+
+function entityKeys(supplied: string): EntityKeys {
+  const prefix = entityNameTokens(supplied);
+  return {
+    whole: entityVariantKey(supplied),
+    prefix,
+    prefixVariants: entityQueryPrefixVariants(prefix),
+  };
+}
+
+function entityReinstatements(index: Index, name: string, keys: EntityKeys): NameRow[] {
+  const rows = new Set(index.entities.get(name));
+  for (const row of index.entityVariants.get(keys.whole) ?? []) rows.add(row);
+  for (const row of fullWidthRows(index, keys.prefix, keys.prefixVariants)) rows.add(row);
+  return [...rows];
+}
+
+function entityCandidates(index: Index, query: string, keys: EntityKeys): Candidate[] {
+  const equivalent = new Set(index.entityVariants.get(keys.whole));
+  const cutShort = new Set(fullWidthRows(index, keys.prefix, keys.prefixVariants));
   const candidates: Candidate[] = [];
   const queryTokens = query.split(' ');
   for (const [name, rows] of index.entities) {
@@ -269,10 +309,13 @@ function entityCandidates(index: Index, query: string, supplied: string): Candid
     const similar =
       exact || contains || (query.length > 1 && name.length > 1 && score >= threshold);
     for (const row of rows) {
-      const truncated = !exact && cutShort.has(row);
-      if (!similar && !truncated) continue;
-      const mode = exact || truncated ? 'strict' : 'fuzzy';
-      const fields = [truncated ? 'name_truncated' : contains ? 'name_tokens' : 'name'];
+      const strictName = exact || equivalent.has(row);
+      const truncated = !strictName && cutShort.has(row);
+      if (!similar && !strictName && !truncated) continue;
+      const mode = strictName || truncated ? 'strict' : 'fuzzy';
+      const fields = [
+        truncated ? 'name_truncated' : !strictName && contains ? 'name_tokens' : 'name',
+      ];
       candidates.push({ row, mode, similarity: { name: score }, fields });
     }
   }
@@ -317,19 +360,23 @@ function corroborateMiddle(query: string | undefined, source: string | null) {
   return comparison;
 }
 
+function corroboration(query: NameParty, row: ActiveRow) {
+  return {
+    ...(query.kind === 'individual' && {
+      middle_name: corroborateMiddle(query.middle_name, row.middle_name),
+      birth_year: corroborate(query.birth_year, row.birth_year),
+    }),
+    state: corroborate(query.state, row.state),
+    npi: corroborate(query.npi, row.npi),
+  };
+}
+
 function evidence(candidate: Candidate, query: NameParty, row: ActiveRow) {
   return {
     mode: candidate.mode,
     fields_matched: candidate.fields,
     ...(candidate.mode !== 'prefix' && { similarity: candidate.similarity }),
-    corroboration: {
-      ...(query.kind === 'individual' && {
-        middle_name: corroborateMiddle(query.middle_name, row.middle_name),
-        birth_year: corroborate(query.birth_year, row.birth_year),
-      }),
-      state: corroborate(query.state, row.state),
-      npi: corroborate(query.npi, row.npi),
-    },
+    corroboration: corroboration(query, row),
   };
 }
 
@@ -351,20 +398,28 @@ export function screenName(
 
     const names = nameIndex(snapshot);
     const prefix = query.match_mode === 'prefix';
-    const supplied = party.kind === 'entity' ? (party.name ?? '') : '';
-    const candidates = (
-      query.kind === 'entity'
-        ? entityCandidates(names.active, query.name ?? '', supplied)
-        : individualCandidates(
-            names.active,
-            query.last_name ?? '',
-            query.first_name ?? '',
-            prefix,
-            !prefix && party.kind === 'individual' && party.first_name
-              ? splitGivenName(party.first_name)
-              : undefined,
-          )
-    ).sort(compareActive);
+    let candidates: Candidate[];
+    let reinstatementRows: readonly NameRow[];
+    if (query.kind === 'entity') {
+      const keys = entityKeys(party.kind === 'entity' ? (party.name ?? '') : '');
+      candidates = entityCandidates(names.active, query.name ?? '', keys);
+      reinstatementRows = entityReinstatements(names.reinstatements, query.name ?? '', keys);
+    } else {
+      candidates = individualCandidates(
+        names.active,
+        query.last_name ?? '',
+        query.first_name ?? '',
+        prefix,
+        !prefix && party.kind === 'individual' && party.first_name
+          ? splitGivenName(party.first_name)
+          : undefined,
+      );
+      reinstatementRows =
+        query.last_name && query.first_name
+          ? (names.reinstatements.individuals.get(query.last_name)?.get(query.first_name) ?? [])
+          : [];
+    }
+    candidates.sort(compareActive);
 
     let nonStrictCount = 0;
     const selected = candidates.filter((candidate) => {
@@ -385,9 +440,9 @@ export function screenName(
     });
     const reinstated = projectReinstatements(
       snapshot,
-      snapshot.reinstatementsByRowIds(
-        strictRows(names.reinstatements, query, supplied).map((row) => row.row_id),
-      ),
+      snapshot.reinstatementsByRowIds(reinstatementRows.map((row) => row.row_id)),
+      piiRedacted,
+      (row) => ({ corroboration: corroboration(query, row) }),
     );
     const notice = screeningNotice(
       snapshot.metadata.list_as_of,

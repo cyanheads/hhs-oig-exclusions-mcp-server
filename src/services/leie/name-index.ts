@@ -7,20 +7,31 @@ import type { NameRow, SnapshotReader } from '../mirror/mirror-types.js';
 import {
   alternateEntityPrefix,
   completeEntityPrefixes,
+  endsWithEntityDesignation,
   entityNameTokens,
+  entityPrefixVariant,
+  entityVariantKey,
+  expandedEntityPrefixes,
   fillsEntityField,
+  longerQualifierTails,
   normalizeName,
 } from './normalize-name.js';
 
 type IndividualGroup = Map<string, Map<string, NameRow[]>>;
 interface NameIndex {
   entities: Map<string, NameRow[]>;
-  /** Published names that fill the source field and can end mid-token. */
-  fullWidthEntities: Map<string, NameRow[]>;
-  /** Prefix variants that need a complete final token in the query. */
-  fullWidthTokenPrefixes: Map<string, NameRow[]>;
+  entityPrefixes: Map<string, EntityPrefix[]>;
+  entityVariants: Map<string, NameRow[]>;
   individuals: IndividualGroup;
 }
+
+type EntityPrefix = {
+  row: NameRow;
+  variant: string;
+  wholeToken: boolean;
+  variantWholeToken: boolean;
+  longerQualifierTails: string[];
+};
 
 interface GenerationIndex {
   active: NameIndex;
@@ -50,29 +61,48 @@ function addRow(index: Map<string, NameRow[]>, key: string, row: NameRow): void 
 function buildIndex(rows: Iterable<NameRow>): NameIndex {
   const individuals: IndividualGroup = new Map();
   const entities: Map<string, NameRow[]> = new Map();
-  const fullWidthEntities: Map<string, NameRow[]> = new Map();
-  const fullWidthTokenPrefixes: Map<string, NameRow[]> = new Map();
+  const entityVariants: Map<string, NameRow[]> = new Map();
+  const entityPrefixes: Map<string, EntityPrefix[]> = new Map();
+
+  function addPrefix(prefix: string, row: NameRow, wholeToken: boolean) {
+    const variant = entityPrefixVariant(prefix);
+    const joinedFinalInitial = / [A-Z]$/.test(prefix) && variant.at(-2) !== ' ';
+    const entry = {
+      row,
+      variant,
+      wholeToken,
+      variantWholeToken: wholeToken || joinedFinalInitial || endsWithEntityDesignation(prefix),
+      longerQualifierTails: longerQualifierTails(prefix),
+    };
+    const existing = entityPrefixes.get(prefix);
+    if (existing) existing.push(entry);
+    else entityPrefixes.set(prefix, [entry]);
+  }
 
   for (const row of rows) {
     if (row.kind === 'entity') {
       const published = row.business_name ?? '';
       const name = normalizeName(published, 'entity');
-      if (name) addRow(entities, name, row);
+      if (name) {
+        addRow(entities, name, row);
+        addRow(entityVariants, entityVariantKey(published), row);
+      }
       if (name && fillsEntityField(published)) {
         const prefix = entityNameTokens(published);
         const alternate = alternateEntityPrefix(prefix);
         if (alternate) {
-          addRow(fullWidthTokenPrefixes, prefix, row);
-          addRow(fullWidthTokenPrefixes, alternate, row);
+          addPrefix(prefix, row, true);
+          addPrefix(alternate, row, true);
         } else {
-          addRow(fullWidthEntities, prefix, row);
+          addPrefix(prefix, row, false);
           for (const completion of completeEntityPrefixes(prefix)) {
-            addRow(fullWidthTokenPrefixes, completion, row);
+            addPrefix(completion, row, true);
           }
           // Only the full-width source may have cut AND short inside the token.
           const conjunction = prefix.replace(/ AN?$/, ' &');
-          if (conjunction !== prefix) addRow(fullWidthTokenPrefixes, conjunction, row);
+          if (conjunction !== prefix) addPrefix(conjunction, row, true);
         }
+        for (const completion of expandedEntityPrefixes(prefix)) addPrefix(completion, row, true);
       }
       continue;
     }
@@ -85,5 +115,5 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
     }
     addRow(firstNames, first, row);
   }
-  return { individuals, entities, fullWidthEntities, fullWidthTokenPrefixes };
+  return { individuals, entities, entityVariants, entityPrefixes };
 }

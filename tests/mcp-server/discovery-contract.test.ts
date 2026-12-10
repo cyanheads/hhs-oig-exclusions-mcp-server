@@ -6,11 +6,12 @@ import { z } from '@cyanheads/mcp-ts-core';
 import { runToolContract } from '@cyanheads/mcp-ts-core/testing';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ServerConfig } from '../../src/config/server-config.js';
+import { screenIdentifierTool } from '../../src/mcp-server/tools/definitions/screen-identifier.tool.js';
 import { searchExclusionsTool } from '../../src/mcp-server/tools/definitions/search-exclusions.tool.js';
 import { searchReinstatementsTool } from '../../src/mcp-server/tools/definitions/search-reinstatements.tool.js';
 import { refreshMirror } from '../../src/services/mirror/refresh-mirror.js';
 import { closeServingMirror } from '../../src/services/mirror/serving-mirror.js';
-import { address, fakeLeie, person } from '../helpers/synthetic-leie.js';
+import { address, fakeLeie, npi, person } from '../helpers/synthetic-leie.js';
 
 let config: ServerConfig;
 vi.mock('../../src/config/server-config.js', () => ({ getServerConfig: () => config }));
@@ -171,6 +172,56 @@ async function reinstatements(input: z.input<typeof searchReinstatementsTool.inp
     .parse(success(await runToolContract(searchReinstatementsTool, input)));
 }
 
+it('keeps a directly published authority code ahead of citation lookup', async () => {
+  await publish();
+  const result = searchExclusionsTool.output.parse(
+    success(await runToolContract(searchExclusionsTool, { exclusion_type: '1156' })),
+  );
+  expect(result).toMatchObject({ exclusions: [{ name: 'Synthetic Quality Group' }] });
+  expect(result.notice).not.toContain('Resolved');
+});
+
+it('resolves LEIE section and U.S. Code citations against the selected dataset', async () => {
+  await publish();
+  for (const [citation, code] of [
+    ['§1128(b)(4)', '1128b4'],
+    ['section 1128 (b) (4)', '1128b4'],
+    ['Sec. 1128( B )( 4 )', '1128b4'],
+    ['42 U.S.C. § 1320a–7(b)(4)', '1128b4'],
+    ['1320a-7a(a)', '1128Aa'],
+    ['42 USC 1320c-5', '1156'],
+  ]) {
+    const result = success(
+      await runToolContract(searchExclusionsTool, { exclusion_type: citation }),
+    );
+    expect(result).toMatchObject({
+      exclusions: [{ exclusion_type: { code } }],
+      notice: expect.stringContaining(`"${code}"`),
+    });
+  }
+  expect(await reinstatements({ exclusion_type: '42 U.S.C. 1320a-7(b)(5)' })).toMatchObject({
+    entities_total: 2,
+    individuals_total: 1,
+    notice: expect.stringContaining('"1128b5"'),
+  });
+  for (const [citation, message] of [
+    ['42 U.S.C. 1320c-5', /retained reinstatement/],
+    ['1128(b)(99)', /retained reinstatement/],
+    ['1128Aa', /retained reinstatement/],
+    ['42 U.S.C. 1320c-5(a)', /retained reinstatement/],
+    ['21 U.S.C. 1320c-5', /1128b4.*1128\(b\)\(4\)/],
+    ['wrong reference', /1128b4.*1128\(b\)\(4\)/],
+    ['11 28(b)(5)', /1128b4.*1128\(b\)\(4\)/],
+  ] as const) {
+    const result = await runToolContract(searchReinstatementsTool, { exclusion_type: citation });
+    failure(result, -32007, 'unknown_exclusion_type', /exclusion_types.*reinstatements/);
+    expect(result.structuredContent).toMatchObject({
+      error: { message: expect.stringMatching(message) },
+    });
+    expect(wireText(result).join('\n')).toMatch(message);
+  }
+});
+
 it('counts all matching supplement rows and pages redacted evidence in effective-date order', async () => {
   const upstream = await publish();
   const filters = { supplement_month: ' 2026-11 ', state: ' wa ', limit: 1 };
@@ -185,6 +236,7 @@ it('counts all matching supplement rows and pages redacted evidence in effective
       {
         kind: 'entity',
         name: 'Synthetic Newest',
+        category_matched_in: [],
         reinstatement_date: '2026-11-10',
         supplement_month: '2026-11',
       },
@@ -242,7 +294,10 @@ it('filters by retained Unicode vocabulary, statutory authority and inclusive da
   expect(await reinstatements(filters)).toMatchObject({
     entities_total: 2,
     individuals_total: 1,
-    reinstatements: [{ name: 'Synthetic Newest' }, { name: 'Synthetic Older' }],
+    reinstatements: [
+      { name: 'Synthetic Newest', category_matched_in: ['specialty'] },
+      { name: 'Synthetic Older', category_matched_in: ['general', 'specialty'] },
+    ],
     notice: expect.stringContaining('"1128b5"'),
   });
   expect(
@@ -274,7 +329,7 @@ it('filters by retained Unicode vocabulary, statutory authority and inclusive da
   });
 });
 
-it('shows both party kinds with the established evidence fields in full-detail mode', async () => {
+it('shows the published profile and retains evidence fields in full-detail mode', async () => {
   config.redactPii = false;
   await publish();
   const result = await reinstatements({ supplement_month: '2026-11', limit: 2 });
@@ -285,18 +340,84 @@ it('shows both party kinds with the established evidence fields in full-detail m
     individuals_total: 1,
     reinstatements: [{ name: 'ROBOT TEST SYNTHWICK', kind: 'individual' }, { kind: 'entity' }],
   });
-  expect(JSON.stringify(result)).not.toContain(address);
+  expect(result.reinstatements[0]).toMatchObject({
+    address,
+    birth_year: 1980,
+    category_matched_in: [],
+    city: 'SYNTH CITY',
+    dob: '1980-03-12',
+    general: 'Café Care',
+    npi,
+    specialty: 'Synthetic Care',
+    state: 'WA',
+    upin: 'T12345',
+    zip: '07001',
+  });
   expect(Object.keys(result.reinstatements[0] ?? {}).sort()).toEqual([
+    'address',
+    'birth_year',
+    'category_matched_in',
+    'city',
+    'dob',
     'exclusion_date',
     'exclusion_id',
     'exclusion_type',
+    'general',
     'kind',
     'name',
+    'npi',
     'reinstatement_date',
     'source_url',
+    'specialty',
+    'state',
     'supplement_month',
+    'upin',
+    'zip',
   ]);
+  for (const field of ['dob', 'birth_year', 'npi', 'upin']) {
+    expect(result.reinstatements[1]).not.toHaveProperty(field);
+  }
+  expect(await reinstatements({ category: 'café care', kind: 'individual' })).toMatchObject({
+    reinstatements: [{ category_matched_in: ['general'] }],
+  });
 });
+
+it.each([true, false])(
+  'screens the same reinstatement profile by NPI and UPIN (redacted=%s)',
+  async (redactPii) => {
+    config.redactPii = redactPii;
+    await publish();
+    const result = screenIdentifierTool.output.parse(
+      success(
+        await runToolContract(screenIdentifierTool, {
+          identifiers: [
+            { type: 'npi', value: npi },
+            { type: 'upin', value: 't12345' },
+          ],
+        }),
+      ),
+    );
+    const [byNpi, byUpin] = result.results;
+    expect(byNpi?.reinstated).toEqual(byUpin?.reinstated);
+    expect(byNpi?.reinstated).toMatchObject([
+      {
+        kind: 'individual',
+        general: 'Café Care',
+        specialty: 'Synthetic Care',
+        birth_year: 1980,
+        npi,
+        upin: 'T12345',
+        state: 'WA',
+        ...(!redactPii && { dob: '1980-03-12', city: 'SYNTH CITY', address, zip: '07001' }),
+      },
+    ]);
+    if (redactPii) {
+      for (const field of ['dob', 'city', 'address', 'zip']) {
+        expect(byNpi?.reinstated[0]).not.toHaveProperty(field);
+      }
+    }
+  },
+);
 
 it('lists a full capped page and continues at the effective offset', async () => {
   await publish(

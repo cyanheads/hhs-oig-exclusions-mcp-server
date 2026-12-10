@@ -9,16 +9,29 @@ import { searchExclusions } from '../../../services/leie/search-exclusions.js';
 import { validState } from '../../../services/leie/state.js';
 import { readSnapshot } from '../../../services/mirror/serving-mirror.js';
 import { discoveryInput, optionalDate, optionalMonth } from '../discovery-input.js';
-import { activeRecord, editionFields, formatResult, localRead } from '../exclusion-schema.js';
+import {
+  activeRecord,
+  categoryMatch,
+  editionFields,
+  formatResult,
+  localRead,
+} from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
 
 export const searchExclusionsTool = tool('oig_search_exclusions', {
   description:
-    'Browse active LEIE exclusions using combined filters for state, category, authority, party type, effective date, and the month OIG added a row. Redacted pages show entities and still count matching individuals. For identity checks, use oig_screen_name or oig_screen_identifier.',
+    'Browse active LEIE exclusions using combined filters or group counts by addition month and authority. Redacted row pages show entities and still count matching individuals. For identity checks, use oig_screen_name or oig_screen_identifier.',
   annotations: localRead,
   input: privateInput(
     {
       ...discoveryInput,
+      group_by: z
+        .array(z.enum(['added_in', 'exclusion_type']))
+        .min(1, 'Supply at least one group_by key.')
+        .optional()
+        .describe(
+          'Count by addition month, authority code, or both. Groups sort by the requested keys in order.',
+        ),
       category: z
         .string()
         .optional()
@@ -29,7 +42,7 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
         .string()
         .optional()
         .describe(
-          'Active exclusion code or unambiguous statutory citation from oig_list_reference with topic exclusion_types, matched without regard to case.',
+          'Published active code or unambiguous statutory citation, case-insensitive (1128b4, § 1128(b)(4), or 42 U.S.C. 1320a-7(b)(4)). See oig_list_reference with topic exclusion_types.',
         ),
       excluded_from: optionalDate.describe('Inclusive first effective date.'),
       excluded_through: optionalDate.describe('Inclusive last effective date.'),
@@ -45,21 +58,34 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
     individuals_total: z.number().int().describe('Matching individuals before pagination.'),
     offset: z.number().int().describe('Starting position of this page.'),
     limit: z.number().int().describe('Effective page size.'),
-    has_more: z.boolean().describe('Whether another visible page exists.'),
+    has_more: z.boolean().describe('Whether another page of visible rows or groups exists.'),
     next_offset: z.number().int().nullable().describe('Next offset, or null at the end.'),
     exclusions: z
       .array(
         activeRecord
           .extend({
-            category_matched_in: z
-              .array(z.enum(['general', 'specialty']))
-              .describe(
-                'Source columns satisfying the category filter, or an empty array if no category was supplied.',
-              ),
+            category_matched_in: categoryMatch,
           })
           .describe('One visible active record.'),
       )
-      .describe('Visible records ordered by effective date, newest first.'),
+      .describe('Visible records ordered by effective date, newest first. Empty when grouping.'),
+    groups: z
+      .array(
+        z
+          .object({
+            added_in: z
+              .string()
+              .nullable()
+              .optional()
+              .describe('Selected addition month, or null for unattributed records.'),
+            exclusion_type: z.string().optional().describe('Selected normalized authority code.'),
+            entities: z.number().int().describe('Matching entities in the group.'),
+            individuals: z.number().int().describe('Matching individuals in the group.'),
+          })
+          .describe('Counts for one active exclusion group.'),
+      )
+      .optional()
+      .describe('Matching count groups, present when group_by is supplied.'),
     notice: z.string().describe('Coverage, redaction, pagination and verification guidance.'),
   }),
   errors: [
@@ -88,7 +114,7 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
       reason: 'unknown_exclusion_type',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
-      when: 'The requested code is absent from this release.',
+      when: 'The input does not resolve to a published code in the active release.',
       recovery: 'Use oig_list_reference with topic exclusion_types to inspect the available codes.',
     },
     {
@@ -124,7 +150,9 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
     totalCount: z
       .number()
       .int()
-      .describe('Total visible rows across all pages in this redaction mode.'),
+      .describe(
+        'Total visible rows across all pages, or all matching records across groups when grouping.',
+      ),
   },
   enrichmentTrailer: { totalCount: { render: (totalCount) => JSON.stringify({ totalCount }) } },
   async handler(input, ctx) {
@@ -149,7 +177,10 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
     const result = await readSnapshot((snapshot) =>
       searchExclusions(snapshot, filters, getServerConfig().redactPii),
     );
-    ctx.enrich.total(result.entities_total + (result.pii_redacted ? 0 : result.individuals_total));
+    ctx.enrich.total(
+      result.entities_total +
+        (result.pii_redacted && result.groups === undefined ? 0 : result.individuals_total),
+    );
     return result;
   },
   format: formatResult,

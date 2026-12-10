@@ -118,8 +118,19 @@ export interface DiscoveryPage {
   offset: number;
 }
 
+export type DiscoveryGroupKey = 'added_in' | 'supplement_month' | 'exclusion_type';
+
+export interface DiscoveryGroup {
+  added_in?: string | null;
+  entities: number;
+  exclusion_type?: string;
+  individuals: number;
+  supplement_month?: string;
+}
+
 export interface DiscoveryRows<Row extends ActiveRow> {
   entityTotal: number;
+  grouped?: { groups: DiscoveryGroup[]; total: number };
   individualTotal: number;
   rows: Row[];
   visibleTotal: number;
@@ -166,11 +177,15 @@ export interface SnapshotReader {
   reinstatementsByRowIds(rowIds: readonly number[]): ReinstatementRow[];
   search(
     filters: DiscoveryFilters,
-    page: DiscoveryPage,
+    page: DiscoveryPage & {
+      groupBy?: readonly Exclude<DiscoveryGroupKey, 'supplement_month'>[] | undefined;
+    },
   ): Omit<DiscoveryRows<ActiveRow>, 'rows'> & { active: ActiveRow[] };
   searchReinstatements(
     filters: ReinstatementFilters,
-    page: DiscoveryPage,
+    page: DiscoveryPage & {
+      groupBy?: readonly Exclude<DiscoveryGroupKey, 'added_in'>[] | undefined;
+    },
   ): DiscoveryRows<ReinstatementRow>;
   supplements: readonly SupplementMonth[];
 }

@@ -6,17 +6,30 @@ import { searchReinstatements } from '../../../services/leie/search-reinstatemen
 import { validState } from '../../../services/leie/state.js';
 import { readSnapshot } from '../../../services/mirror/serving-mirror.js';
 import { discoveryInput, optionalDate, optionalMonth } from '../discovery-input.js';
-import { editionFields, formatResult, localRead, reinstatement } from '../exclusion-schema.js';
+import {
+  categoryMatch,
+  editionFields,
+  formatResult,
+  localRead,
+  reinstatement,
+} from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
 
 export const searchReinstatementsTool = tool('oig_search_reinstatements', {
   title: 'Search OIG reinstatements',
   description:
-    'Browse and count retained OIG reinstatement supplement rows by source month, effective reinstatement date, state, party type, category, or authority. Redacted pages show entities and still count matching individuals. Verify identity and current eligibility with OIG.',
+    'Browse retained OIG reinstatements using combined filters or group counts by supplement month and authority. Redacted row pages show entities and still count matching individuals. Verify identity and current eligibility with OIG.',
   annotations: localRead,
   input: privateInput(
     {
       ...discoveryInput,
+      group_by: z
+        .array(z.enum(['supplement_month', 'exclusion_type']))
+        .min(1, 'Supply at least one group_by key.')
+        .optional()
+        .describe(
+          'Count by supplement month, authority code, or both. Groups sort by the requested keys in order.',
+        ),
       supplement_month: optionalMonth.describe(
         'Source month from mirror_status supplement_months, in YYYY-MM format. This can differ from the effective reinstatement month. Leave blank to omit.',
       ),
@@ -32,7 +45,7 @@ export const searchReinstatementsTool = tool('oig_search_reinstatements', {
         .string()
         .optional()
         .describe(
-          'Code or unambiguous statutory citation from oig_list_reference with topic exclusion_types and dataset reinstatements, matched without regard to case.',
+          'Published retained code or unambiguous statutory citation, case-insensitive (1128b4, § 1128(b)(4), or 42 U.S.C. 1320a-7(b)(4)). See oig_list_reference with topic exclusion_types and dataset reinstatements.',
         ),
     },
     'Use the documented reinstatement filters and pagination fields.',
@@ -43,11 +56,30 @@ export const searchReinstatementsTool = tool('oig_search_reinstatements', {
     individuals_total: z.number().int().describe('Matching individual rows before pagination.'),
     offset: z.number().int().describe('Starting position of this page.'),
     limit: z.number().int().describe('Effective page size.'),
-    has_more: z.boolean().describe('Whether another visible page exists.'),
+    has_more: z.boolean().describe('Whether another page of visible rows or groups exists.'),
     next_offset: z.number().int().nullable().describe('Next offset, or null at the end.'),
     reinstatements: z
-      .array(reinstatement)
-      .describe('Visible records ordered by effective reinstatement date, newest first.'),
+      .array(
+        reinstatement
+          .extend({ category_matched_in: categoryMatch })
+          .describe('One published reinstatement with category filter evidence.'),
+      )
+      .describe(
+        'Visible records ordered by effective reinstatement date, newest first. Empty when grouping.',
+      ),
+    groups: z
+      .array(
+        z
+          .object({
+            supplement_month: z.string().optional().describe('Selected publication month.'),
+            exclusion_type: z.string().optional().describe('Selected normalized authority code.'),
+            entities: z.number().int().describe('Matching entities in the group.'),
+            individuals: z.number().int().describe('Matching individuals in the group.'),
+          })
+          .describe('Counts for one retained reinstatement group.'),
+      )
+      .optional()
+      .describe('Matching count groups, present when group_by is supplied.'),
     notice: z.string().describe('Coverage, redaction, pagination and verification guidance.'),
   }),
   errors: [
@@ -85,7 +117,7 @@ export const searchReinstatementsTool = tool('oig_search_reinstatements', {
       reason: 'unknown_exclusion_type',
       code: JsonRpcErrorCode.ValidationError,
       thrownBy: 'service',
-      when: 'The requested authority is absent from retained reinstatement supplements.',
+      when: 'The input does not resolve to a published code in the retained reinstatement supplements.',
       recovery:
         'Use oig_list_reference with topic exclusion_types and dataset reinstatements to inspect available codes and citations.',
     },
@@ -114,7 +146,9 @@ export const searchReinstatementsTool = tool('oig_search_reinstatements', {
     totalCount: z
       .number()
       .int()
-      .describe('Total visible rows across all pages in this redaction mode.'),
+      .describe(
+        'Total visible rows across all pages, or all matching records across groups when grouping.',
+      ),
   },
   enrichmentTrailer: { totalCount: { render: (totalCount) => JSON.stringify({ totalCount }) } },
   async handler(input, ctx) {
@@ -139,7 +173,10 @@ export const searchReinstatementsTool = tool('oig_search_reinstatements', {
     const result = await readSnapshot((snapshot) =>
       searchReinstatements(snapshot, filters, getServerConfig().redactPii),
     );
-    ctx.enrich.total(result.entities_total + (result.pii_redacted ? 0 : result.individuals_total));
+    ctx.enrich.total(
+      result.entities_total +
+        (result.pii_redacted && result.groups === undefined ? 0 : result.individuals_total),
+    );
     return result;
   },
   format: formatResult,
