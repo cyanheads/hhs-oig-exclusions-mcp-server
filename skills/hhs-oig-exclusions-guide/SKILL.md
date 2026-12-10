@@ -4,7 +4,7 @@ description: Use the oig_* tools to screen a roster against the HHS OIG LEIE, re
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.1"
+  version: "1.2"
 ---
 
 ## Scope
@@ -13,7 +13,7 @@ Use the keyless LEIE mirror for HHS Office of Inspector General exclusion screen
 
 ## Identifiers
 
-- **NPI and UPIN** come from a trusted roster or an active row returned by the server. Keep them as strings. Many LEIE rows lack these identifiers, so an exact lookup with no match still warrants a name screen.
+- **NPI and UPIN** come from a trusted roster or a returned active or reinstatement row. Keep them as strings. Many LEIE rows lack these identifiers, so an exact lookup with no match still warrants a name screen.
 - **`exclusion_id`** comes from a returned active or reinstatement row. Look it up with `oig_screen_identifier`. Review every row it resolves to. If a held ID stops resolving after a correction or supplement expiry, rescreen the name.
 - **`snapshot_id`** comes from a dataset result and identifies the mirror edition used for that call. Keep it with your evidence and use the preceding page's ID to continue discovery.
 
@@ -39,3 +39,4 @@ Use the keyless LEIE mirror for HHS Office of Inspector General exclusion screen
 2. For reinstatements published in the same month, check `mirror_status.supplement_months` independently and pass a retained `supplement_month` to `oig_search_reinstatements`. To answer when reinstatements took effect, use `reinstated_from` and `reinstated_through`. Cite the source supplement and effective date for each row.
 3. Resolve category labels and exclusion codes with `oig_list_reference` before filtering. Pass `dataset: "reinstatements"` for the retained vocabulary. Use `category_query` when you know only part of a label. Treat `addition_month_unavailable` and `supplement_month_unavailable` as missing coverage for their respective files. A covered month can have zero matches, and an active row can lack month attribution.
 4. Continue with the same filters, the preceding page's `snapshot_id`, and `next_offset` until the offset is null. On `snapshot_changed`, discard partial results and restart at offset zero without the old ID. In redacted mode, browse pages show entities only. Use `individuals_total` and the result notice to distinguish withheld individuals from zero matches.
+5. For a monthly count by authority, group active discovery by `["added_in", "exclusion_type"]` and retained discovery by `["supplement_month", "exclusion_type"]`. Compare months covered by both sources. Keep the unattributed active group (`added_in: null`) separate. A missing group in a covered month means zero matching rows. A month outside coverage has no established count.

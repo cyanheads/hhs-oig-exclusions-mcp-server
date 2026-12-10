@@ -52,6 +52,8 @@ Normalize Unicode with NFKD, remove combining marks and apostrophes, uppercase A
 | Fuzzy | Independently score surname and first name with Jaro–Winkler and require both scores at least 0.88, except for the exact initial rule below | Require containment of all query tokens or whole-name Jaro–Winkler at least 0.88 |
 | Prefix | Explicit local mode only. Match supplied prefixes on their respective fields. | Standard mode only |
 
+Strict entity lookup also compares joined, dotted, and spaced initials, omitted interior connectors, and long forms of trailing legal designations. The additional comparison keeps the original spelling available for fuzzy scoring and for the normalized query in the result. Distinct listed rows retain their own IDs and evidence when spellings compare equally. The original published field length controls eligibility for a truncated-name match.
+
 In the fuzzy surname pass compare whole surnames and complete parts from compound surnames and keep the best eligible comparison. Parts can never be caller-supplied prefixes. A multi-character given name matching a complete token of a multi-word published FIRSTNAME can produce a fuzzy active candidate with `first_name_part` evidence when the surname qualifies. A single-letter first name on file can match the initial of a supplied full first name. Report `first_initial` as evidence and retain the actual first-name Jaro–Winkler value. A caller-supplied one-letter first name can match a whole single-letter field by exact equality only. Require exact equality on fields of one character when applying fuzzy comparison, outside the explicit on-file first-initial rule. For standard individual screening, also compare the first given-name token with the published first name and the remaining tokens with that row's middle name. A person listed with a first initial can match the supplied given name through a full middle name. Both alternative routes produce fuzzy evidence and require an eligible surname. For entities label token containment as evidence even if the raw similarity is below 0.88.
 
 OIG cuts a business name to 30 characters before any punctuation is removed, so a full legal name normalized and cut to 30 characters often differs from the published name: about a fifth of active entity names fill the field, and half of those contain punctuation. A published name that fills the field therefore also matches strictly when the tokens of the supplied name, with designations kept, begin with its tokens. Keeping designations lets `…CARE SERVICES INC` match a published `…CARE SERVICES I` while `…CARE PARTNERS` cannot match a published `…CARE INC`. A published name that fills the field without having been cut matches any longer name that begins with it; the `name_truncated` evidence tells the caller to verify.
@@ -75,6 +77,14 @@ Trim and uppercase the state filter before checking it against the postal abbrev
 ### `oig_search_reinstatements`
 
 A `supplement_month` selects the file OIG published. The inclusive `reinstated_from` and `reinstated_through` window selects effective dates, which can precede publication. Combine these with state, kind, category, and authority filters. Validate codes and labels against the retained rows. Each row identifies its source URL, month, and effective date. Sort by effective reinstatement date and use the same snapshot and visible-page rules as active discovery. Count matching individuals in either mode and list them only on full-detail installations.
+
+Reinstatement discovery and screening share the active record’s profile fields and its explicit redaction checks. Discovery adds `category_matched_in`. Name screening adds corroboration against the supplied party after selecting strict reinstatement matches.
+
+### Shared discovery behavior
+
+After checking exact published codes, resolve section-sign, section-word, and U.S. Code citations against each dataset’s own vocabulary. The crosswalk maps 42 U.S.C. §§ 1320a-7, 1320a-7a, and 1320c-5 to Social Security Act §§ 1128, 1128A, and 1156 respectively. Keep any subsection and report the published code on successful resolution. Never infer an exclusion code from a subsection the catalog cannot resolve.
+
+An optional nonempty `group_by` selects the action month, exclusion type, or both. Apply the row filters in the same pinned snapshot, then count entities and individuals in each populated group. Sort by the requested keys in first-occurrence order, with unknown active addition months first. An offset addresses groups, and grouped pages contain no individual records. Grouped `totalCount` counts all matching records, while row-mode `totalCount` counts records visible under redaction.
 
 ### `oig_list_reference`
 
