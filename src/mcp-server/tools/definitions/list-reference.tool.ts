@@ -84,9 +84,9 @@ export const listReferenceTool = tool('oig_list_reference', {
           .object({
             column: z.enum(['general', 'specialty']).describe('Published source column.'),
             label: z.string().describe('Exact OIG category label.'),
-            row_count: z.number().int().describe('Active rows with this label.'),
+            row_count: z.number().int().describe('Rows with this label in the selected dataset.'),
           })
-          .describe('One source label and its active count.'),
+          .describe('One source label and its row count.'),
       )
       .optional()
       .describe('Category counts in the selected dataset.'),
