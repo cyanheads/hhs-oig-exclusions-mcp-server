@@ -145,7 +145,7 @@ export function searchExclusions(
     has_more: hasMore,
     next_offset: hasMore ? offset + pageLength : null,
     exclusions,
-    ...(rows.grouped && { groups: rows.grouped.groups }),
+    ...(rows.grouped && { groups_total: rows.grouped.total, groups: rows.grouped.groups }),
     notice: messages.join(' '),
   };
 }

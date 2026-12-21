@@ -57,6 +57,14 @@ const profile = {
   zip: z.string().optional().describe('Postal code available in full-detail mode.'),
 };
 
+/** Count the items addressed by a grouped page's offset. */
+export const groupsTotal = z
+  .number()
+  .int()
+  .nonnegative()
+  .optional()
+  .describe('Matching groups before pagination, present only when group_by is supplied.');
+
 /** Source columns used to match a category on a discovery row. */
 export const categoryMatch = z
   .array(z.enum(['general', 'specialty']))

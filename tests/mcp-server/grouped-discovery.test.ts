@@ -88,9 +88,12 @@ it('preserves visible-row totals and paging without grouping', async () => {
     next_offset: 1,
   });
   expect(result.groups).toBeUndefined();
-  expect(
-    success(await runToolContract(searchReinstatementsTool, { kind: 'individual', limit: 1 })),
-  ).toMatchObject({
+  expect(result).not.toHaveProperty('groups_total');
+  const retained = success(
+    await runToolContract(searchReinstatementsTool, { kind: 'individual', limit: 1 }),
+  );
+  expect(retained).not.toHaveProperty('groups_total');
+  expect(retained).toMatchObject({
     entities_total: 0,
     individuals_total: 1,
     totalCount: 0,
@@ -98,6 +101,34 @@ it('preserves visible-row totals and paging without grouping', async () => {
     next_offset: null,
     notice: expect.stringContaining('withheld from discovery pages'),
   });
+});
+
+it('pages retained authority groups separately from matching records', async () => {
+  await publish();
+  const input = { group_by: ['exclusion_type' as const], limit: 1 };
+  const first = success(await runToolContract(searchReinstatementsTool, input));
+  expect(first).toMatchObject({
+    groups_total: 2,
+    groups: [{ exclusion_type: '1128a1', entities: 1, individuals: 0 }],
+    totalCount: 3,
+    next_offset: 1,
+  });
+  const last = success(
+    await runToolContract(searchReinstatementsTool, {
+      ...input,
+      snapshot_id: first.snapshot_id,
+      offset: 1,
+    }),
+  );
+  expect(last).toMatchObject({
+    groups_total: 2,
+    groups: [{ exclusion_type: 'ñ', entities: 1, individuals: 1 }],
+    totalCount: 3,
+    next_offset: null,
+  });
+  expect(
+    success(await runToolContract(searchReinstatementsTool, { ...input, offset: 2 })),
+  ).toMatchObject({ groups: [], groups_total: 2, totalCount: 3, has_more: false });
 });
 
 it('returns counts without row evidence in full-detail mode', async () => {
@@ -112,6 +143,7 @@ it('returns counts without row evidence in full-detail mode', async () => {
     ),
   ).toMatchObject({
     pii_redacted: false,
+    groups_total: 1,
     groups: [{ exclusion_type: 'ñ', entities: 1, individuals: 1 }],
     entities_total: 1,
     individuals_total: 1,
@@ -129,6 +161,7 @@ it('pages over active groups in requested key order and counts unattributed rows
   ];
   const first = success(await runToolContract(searchExclusionsTool, { group_by, limit: 1 }));
   expect(first).toMatchObject({
+    groups_total: 4,
     groups: [{ added_in: null, exclusion_type: '1128a1', entities: 0, individuals: 1 }],
     exclusions: [],
     totalCount: 4,
@@ -144,6 +177,7 @@ it('pages over active groups in requested key order and counts unattributed rows
     }),
   );
   expect(later).toMatchObject({
+    groups_total: 4,
     groups: [
       { added_in: '2026-10', exclusion_type: '1128a1', entities: 1, individuals: 0 },
       { added_in: null, exclusion_type: '1128b4', entities: 1, individuals: 0 },
@@ -161,6 +195,7 @@ it('pages over active groups in requested key order and counts unattributed rows
     ),
   ).toMatchObject({
     groups: [{ added_in: '2026-11', exclusion_type: '1128b4', entities: 0, individuals: 1 }],
+    groups_total: 4,
     has_more: false,
     next_offset: null,
   });
@@ -177,6 +212,7 @@ it('pages over active groups in requested key order and counts unattributed rows
       { added_in: null, exclusion_type: '1128a1', entities: 0, individuals: 1 },
       { added_in: '2026-11', exclusion_type: '1128b4', entities: 0, individuals: 1 },
     ],
+    groups_total: 2,
     totalCount: 2,
   });
   expect(
@@ -218,6 +254,7 @@ it('counts retained groups by source month and normalizes published Unicode code
     }),
   );
   expect(grouped.groups).toEqual([{ exclusion_type: 'ñ', entities: 1, individuals: 1 }]);
+  expect(grouped.groups_total).toBe(1);
   expect(
     success(
       await runToolContract(searchReinstatementsTool, {
@@ -228,6 +265,7 @@ it('counts retained groups by source month and normalizes published Unicode code
     ),
   ).toMatchObject({
     groups: [{ supplement_month: '2026-11', exclusion_type: 'ñ', entities: 0, individuals: 1 }],
+    groups_total: 1,
     totalCount: 1,
   });
 });
@@ -244,6 +282,7 @@ it('keeps cap, empty pages and validation guidance consistent for groups', async
     limit: 100,
     has_more: true,
     next_offset: 100,
+    groups_total: 105,
     totalCount: 107,
     notice: expect.stringContaining('capped at 100'),
   });
@@ -257,11 +296,15 @@ it('keeps cap, empty pages and validation guidance consistent for groups', async
     ),
   ).toMatchObject({
     groups: [],
+    groups_total: 105,
     has_more: false,
     next_offset: null,
     totalCount: 107,
     notice: expect.stringMatching(/past the last of the 105 matching groups/i),
   });
+  expect(
+    success(await runToolContract(searchExclusionsTool, { group_by: ['added_in'], state: 'CA' })),
+  ).toMatchObject({ groups: [], groups_total: 0, totalCount: 0 });
   expect(
     success(
       await runToolContract(searchReinstatementsTool, {
@@ -272,6 +315,7 @@ it('keeps cap, empty pages and validation guidance consistent for groups', async
     ),
   ).toMatchObject({
     groups: [],
+    groups_total: 0,
     has_more: false,
     next_offset: null,
     totalCount: 0,

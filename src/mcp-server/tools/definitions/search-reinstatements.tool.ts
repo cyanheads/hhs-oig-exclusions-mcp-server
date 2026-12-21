@@ -10,6 +10,7 @@ import {
   categoryMatch,
   editionFields,
   formatResult,
+  groupsTotal,
   localRead,
   reinstatement,
 } from '../exclusion-schema.js';
@@ -67,6 +68,7 @@ export const searchReinstatementsTool = tool('oig_search_reinstatements', {
       .describe(
         'Visible records ordered by effective reinstatement date, newest first. Empty when grouping.',
       ),
+    groups_total: groupsTotal,
     groups: z
       .array(
         z

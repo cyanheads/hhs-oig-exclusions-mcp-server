@@ -103,7 +103,7 @@ export function searchReinstatements(
     reinstatements: projectReinstatements(snapshot, rows, piiRedacted, (row) => ({
       category_matched_in: categoryMatchedIn(row, category?.category),
     })),
-    ...(grouped && { groups: grouped.groups }),
+    ...(grouped && { groups_total: grouped.total, groups: grouped.groups }),
     notice: messages.join(' '),
   };
 }

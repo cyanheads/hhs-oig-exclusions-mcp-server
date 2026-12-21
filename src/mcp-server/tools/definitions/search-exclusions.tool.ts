@@ -14,6 +14,7 @@ import {
   categoryMatch,
   editionFields,
   formatResult,
+  groupsTotal,
   localRead,
 } from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
@@ -69,6 +70,7 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
           .describe('One visible active record.'),
       )
       .describe('Visible records ordered by effective date, newest first. Empty when grouping.'),
+    groups_total: groupsTotal,
     groups: z
       .array(
         z
