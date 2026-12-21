@@ -1,6 +1,6 @@
 # hhs-oig-exclusions-mcp-server - Directory Structure
 
-Generated on: 2026-12-10 15:56:09
+Generated on: 2026-12-21 01:27:14
 
 ```text
 hhs-oig-exclusions-mcp-server/
@@ -242,6 +242,7 @@ hhs-oig-exclusions-mcp-server/
 ├── server.json
 ├── tsconfig.build.json
 ├── tsconfig.json
+├── tsconfig.scripts.json
 └── vitest.config.ts
 ```
 
