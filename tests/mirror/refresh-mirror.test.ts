@@ -79,6 +79,15 @@ const config = (redactPii = true) => ({ mirrorDir, redactPii });
 const update = (operation: 'init' | 'refresh', redactPii = true) =>
   refreshMirror(config(redactPii), operation, signal);
 
+function cli(command: 'unknown' | 'verify', redactPii = true) {
+  const entry = fileURLToPath(new URL('../../src/cli/mirror.ts', import.meta.url));
+  return spawnSync('bun', [entry, command], {
+    env: { ...process.env, OIG_MIRROR_DIR: mirrorDir, OIG_REDACT_PII: String(redactPii) },
+    encoding: 'utf8',
+    timeout: 3000,
+  });
+}
+
 beforeEach(async () => {
   mirrorDir = await mkdtemp(join(tmpdir(), 'oig-refresh-test-'));
 });
@@ -200,12 +209,7 @@ describe('LEIE generation refresh', () => {
         recovery: { hint: expect.stringContaining('0700') },
       },
     });
-    const entry = fileURLToPath(new URL('../../src/cli/mirror.ts', import.meta.url));
-    const verified = spawnSync('bun', [entry, 'verify'], {
-      env: { ...process.env, OIG_MIRROR_DIR: mirrorDir, OIG_REDACT_PII: 'false' },
-      encoding: 'utf8',
-      timeout: 3000,
-    });
+    const verified = cli('verify', false);
     expect(verified).toMatchObject({
       status: 1,
       stdout: '',
@@ -550,6 +554,8 @@ describe('LEIE generation refresh', () => {
       import { acquireRefreshLock } from ${JSON.stringify(storeModule)};
       const lock = await acquireRefreshLock(process.env.OIG_MIRROR_DIR);
       if (!lock) throw new Error('Expected the synthetic lock to be free');
+      // Keep SQLite reachable until the parent finishes checking contention.
+      process.stdin.once('end', () => lock.close());
       process.stdin.resume();
       process.stdout.write('locked');
     `,
@@ -570,7 +576,7 @@ describe('LEIE generation refresh', () => {
       expect(feed.requests).not.toHaveBeenCalled();
     } finally {
       child.stdin.end();
-      await exited;
+      expect(await exited).toEqual([0, null]);
     }
     await expect(update('init')).resolves.toMatchObject({ ready: true });
   });
@@ -672,24 +678,23 @@ describe('LEIE generation refresh', () => {
     }
   });
 
-  it('verifies CLI usage, cold state, metadata-only output and damaged redaction', async () => {
-    const entry = fileURLToPath(new URL('../../src/cli/mirror.ts', import.meta.url));
-    const cli = (...args: string[]) =>
-      spawnSync('bun', [entry, ...args], {
-        env: { ...process.env, OIG_MIRROR_DIR: mirrorDir, OIG_REDACT_PII: 'true' },
-        encoding: 'utf8',
-        timeout: 3000,
-      });
+  it('prints CLI usage for an unknown command', () => {
     expect(cli('unknown')).toMatchObject({
       status: 2,
       stdout: '',
       stderr: expect.stringContaining('Usage:'),
     });
+  });
+
+  it('reports a cold mirror during CLI verification', () => {
     expect(cli('verify')).toMatchObject({
       status: 1,
       stdout: '',
       stderr: expect.stringMatching(/^mirror_uninitialized:/),
     });
+  });
+
+  it('prints only metadata after successful CLI verification', async () => {
     syntheticFeed(true);
     const original = await update('init');
     const verified = cli('verify');
@@ -705,7 +710,11 @@ describe('LEIE generation refresh', () => {
       supplement_month_count: 2,
       addition_month_count: 1,
     });
+  });
 
+  it('reports damaged redaction without disclosing the address during CLI verification', async () => {
+    syntheticFeed(true);
+    await update('init');
     const db = await openSqlite(join(mirrorDir, 'redacted.sqlite'));
     try {
       db.statement('UPDATE reinstatements SET address = ?').run(address);
