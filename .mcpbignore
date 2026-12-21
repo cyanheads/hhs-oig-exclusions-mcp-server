@@ -41,4 +41,5 @@
 /wrangler.toml
 /biome.json
 /tsconfig*.json
+/.tsbuildinfo*
 /vitest.config.ts

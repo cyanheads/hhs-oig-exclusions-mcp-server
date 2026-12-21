@@ -143,8 +143,7 @@ export interface CategoryCount {
 }
 
 export type SourceRows<T> =
-  | { kind: 'replace'; rows: readonly Omit<T, 'row_id'>[] }
-  | { kind: 'reuse' };
+  { kind: 'replace'; rows: readonly Omit<T, 'row_id'>[] } | { kind: 'reuse' };
 
 export interface MirrorCandidate {
   active: SourceRows<ActiveRow>;

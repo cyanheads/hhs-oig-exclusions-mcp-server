@@ -2,7 +2,7 @@
 
 **Server:** hhs-oig-exclusions-mcp-server
 **Version:** 0.3.1
-**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.26`
+**Framework:** [@cyanheads/mcp-ts-core](https://www.npmjs.com/package/@cyanheads/mcp-ts-core) `^0.13.27`
 **Engines:** Bun ≥1.4.4, Node ≥24.0.0
 **MCP SDK:** `@modelcontextprotocol/server` 2.5.0 (lockfile)
 **Zod:** ^4.6.7
@@ -354,6 +354,8 @@ When you complete a skill's checklist, check the boxes and add a completion time
 ---
 
 ## Commands
+
+Keep `fast-check` on 4.x until `@cyanheads/mcp-ts-core` accepts 5.x as a peer. Remove its `devcheck.config.json` allowlist entry when upgrading.
 
 **Runtime:** Scripts use Bun's native TypeScript execution — `bun run <cmd>` is the standard invocation. `npm run <cmd>` also works (npm delegates to bun).
 
