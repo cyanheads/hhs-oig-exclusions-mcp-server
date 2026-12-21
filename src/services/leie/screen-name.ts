@@ -176,6 +176,10 @@ function isInitial(value: string): boolean {
   return value.length === 1 && value >= 'A' && value <= 'Z';
 }
 
+function agreeingInitial(query: string, source: string): boolean {
+  return query[0] === source[0] && (isInitial(query) || isInitial(source));
+}
+
 function surnameEvidence(query: string, queryVariants: readonly string[], source: string) {
   const whole = fieldScore(query, source);
   const compoundSource = source.includes(' ');
@@ -239,9 +243,10 @@ function individualCandidates(
       const mode = queryLast === last && queryFirst === first ? 'strict' : 'fuzzy';
       const baseline = initial || firstScore >= threshold;
       const splitFirstScore = split ? fieldScore(split.first, first) : 0;
+      const canSplit = split && splitFirstScore >= threshold;
       const matchFromMiddle = queryFirst.length > 1 && isInitial(first);
-      if (!baseline && splitFirstScore < threshold && !matchFromMiddle) continue;
-      if (mode === 'strict' || (splitFirstScore < threshold && !matchFromMiddle)) {
+      if (mode === 'strict' || (!canSplit && !matchFromMiddle)) {
+        if (!baseline) continue;
         const similarity = { last: surname.score, first: firstScore };
         const fields = [surname.field, firstField];
         for (const row of rows) candidates.push({ row, mode, similarity, fields });
@@ -249,18 +254,24 @@ function individualCandidates(
       }
       for (const row of rows) {
         const middle = normalizeName(row.middle_name ?? '', 'middle');
-        const splitScore =
-          split && splitFirstScore >= threshold && middle
-            ? Math.min(splitFirstScore, fieldScore(split.middle, middle))
-            : 0;
-        const middleScore =
-          matchFromMiddle && middle.length > 1 ? fieldScore(queryFirst, middle) : 0;
         let score = firstScore;
         let field = firstField;
-        if (splitScore >= threshold && splitScore > score) {
-          score = splitScore;
-          field = 'given_name_split';
+        if (canSplit) {
+          if (middle) {
+            const splitScore = agreeingInitial(split.middle, middle)
+              ? splitFirstScore
+              : Math.min(splitFirstScore, fieldScore(split.middle, middle));
+            if (splitScore >= threshold && splitScore > score) {
+              score = splitScore;
+              field = 'given_name_split';
+            }
+          } else if (!baseline) {
+            score = splitFirstScore;
+            field = 'first_name_leading';
+          }
         }
+        const middleScore =
+          matchFromMiddle && middle.length > 1 ? fieldScore(queryFirst, middle) : 0;
         if (middleScore >= threshold && middleScore > score) {
           score = middleScore;
           field = 'first_name_from_middle';
@@ -352,8 +363,7 @@ function corroborateMiddle(query: string | undefined, source: string | null) {
     comparison === 'mismatch' &&
     query &&
     normalizedSource &&
-    query[0] === normalizedSource[0] &&
-    (isInitial(query) || isInitial(normalizedSource))
+    agreeingInitial(query, normalizedSource)
   ) {
     return 'initial_match' as const;
   }

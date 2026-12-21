@@ -431,6 +431,135 @@ describe('screening regressions', () => {
     }
   });
 
+  it('continues literal full-width LIMITED through longer designations', async () => {
+    const name = 'DR. SMITHS, HOME CARE, LIMITED';
+    expect(name).toHaveLength(30);
+    const rows = [name, 'DR SMITHS, HOME CARE, LIMITED', 'DR. SMITHS, HOME CARE, LTD....'].map(
+      (BUSNAME) => ({ BUSNAME }),
+    );
+    await publish(rows, rows);
+    const { results } = await screen(
+      ['Partnership', 'Liability Company', 'Liability Partnership'].map((form) => ({
+        kind: 'entity' as const,
+        name: `Dr. Smiths, Home Care, Limited ${form} of Texas`,
+      })),
+    );
+    for (const result of results) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits.filter(({ match }) => match.mode === 'strict')).toMatchObject([
+        { name, match: { fields_matched: ['name_truncated'] } },
+      ]);
+      expect(result.reinstated).toMatchObject([{ name }]);
+    }
+  });
+
+  it.each([
+    'C',
+    'CO',
+    'COR',
+    'CORP',
+    'CORPO',
+    'CORPOR',
+    'CORPORA',
+    'CORPORAT',
+    'CORPORATI',
+    'CORPORATIO',
+    'CORPORATION',
+  ])('matches Corp and Corporation at a full-width %s boundary', async (fragment) => {
+    const head = fragment === 'CORPORATION' ? 'NORTHWOOD VENTURES' : 'NORTHWOODS VENTURES';
+    const name = `${head.padEnd(29 - fragment.length, '.')} ${fragment}`;
+    expect(name).toHaveLength(30);
+    const rows = [{ BUSNAME: name }];
+    await publish(rows, rows);
+    const { results } = await screen(
+      ['Corp', 'Corporation', 'Corp of Texas', 'Corporation of Texas', 'Labs of Texas'].map(
+        (form) => ({
+          kind: 'entity' as const,
+          name: `${head} ${form}`,
+        }),
+      ),
+    );
+    for (const [i, result] of results.entries()) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      if (i === 4) {
+        expect(result.hits.every(({ match }) => match.mode === 'fuzzy')).toBe(true);
+        expect(result.reinstated).toEqual([]);
+        continue;
+      }
+      // Corporation of Texas itself normalizes to the 30-character key ending in CORPORATIO.
+      const whole =
+        (i < 2 && ['CO', 'CORP', 'CORPORATION'].includes(fragment)) ||
+        (i === 3 && fragment === 'CORPORATIO');
+      expect(result.hits).toMatchObject([
+        { name, match: { mode: 'strict', fields_matched: [whole ? 'name' : 'name_truncated'] } },
+      ]);
+      expect(result.reinstated).toMatchObject([{ name }]);
+    }
+  });
+
+  it('requires full source width and a complete Corp token for an inferred abbreviation', async () => {
+    const rows = [
+      { BUSNAME: 'NORTHWOODS VENTURES CORPORATI' },
+      { BUSNAME: 'NORTHWOODS VENTURES CORPORATIO' },
+    ];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'entity', name: 'Northwoods Ventures Corp' },
+      { kind: 'entity', name: 'Northwoods Ventures Corps of Texas' },
+    ]);
+    for (const [index, result] of results.entries()) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      const expected = index === 0 ? [{ name: 'NORTHWOODS VENTURES CORPORATIO' }] : [];
+      expect(result.hits.filter(({ match }) => match.mode === 'strict')).toMatchObject(expected);
+      expect(result.reinstated).toMatchObject(expected);
+    }
+  });
+
+  it('keeps short names made entirely of legal designations distinct', async () => {
+    const name = 'CORPORATION LIMITED';
+    const rows = [{ BUSNAME: name }];
+    await publish(rows, rows);
+    const { results } = await screen(
+      [name, 'Corporation Company', 'Corporation Professional Corporation'].map((name) => ({
+        kind: 'entity' as const,
+        name,
+      })),
+    );
+    expect(results[0]).toMatchObject({
+      hits: [{ name, match: { mode: 'strict', fields_matched: ['name'] } }],
+      reinstated: [{ name }],
+    });
+    for (const result of results.slice(1)) {
+      if (result.status !== 'screened') throw new Error('Expected a screened result.');
+      expect(result.hits.filter(({ match }) => match.mode === 'strict')).toEqual([]);
+      expect(result.reinstated).toEqual([]);
+    }
+  });
+
+  it('keeps whole-name priority and the professional designation intact at full width', async () => {
+    const name = 'SYNTH PROFESSIONAL CORPORATION';
+    expect(name).toHaveLength(30);
+    const rows = [{ BUSNAME: name }];
+    await publish(rows, rows);
+    const { results } = await screen(
+      ['Synth PC', 'Synth PC of Texas', 'Synth Corp of Texas'].map((name) => ({
+        kind: 'entity' as const,
+        name,
+      })),
+    );
+    expect(results).toMatchObject([
+      {
+        hits: [{ name, match: { mode: 'strict', fields_matched: ['name'] } }],
+        reinstated: [{ name }],
+      },
+      {
+        hits: [{ name, match: { mode: 'strict', fields_matched: ['name_truncated'] } }],
+        reinstated: [{ name }],
+      },
+      { reinstated: [] },
+    ]);
+  });
+
   it('keeps LIMITED distinct from a longer liability designation on the width path', async () => {
     const cut = 'SYNTHWIDE LANTERN PRACTICE LTD';
     expect(cut).toHaveLength(30);
@@ -614,6 +743,103 @@ describe('screening regressions', () => {
     ]);
   });
 
+  it('keeps a qualifying whole-name or first-initial route without a middle name', async () => {
+    const rows = [
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'ELIZABETH' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'E' },
+    ];
+    await publish(rows, rows);
+    const { results } = await screen([{ ...party, first_name: 'Elizabeth A' }]);
+    expect(results).toMatchObject([
+      {
+        hits: [
+          { match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name'] } },
+          { match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] } },
+        ],
+        reinstated: [],
+      },
+    ]);
+  });
+
+  it('uses an agreeing middle initial in either direction without relaxing full names', async () => {
+    const rows = ['E', 'ELIZABETH', 'ELLEN', 'P'].map((MIDNAME) => ({
+      LASTNAME: 'EXAMPLE',
+      FIRSTNAME: 'ANN',
+      MIDNAME,
+    }));
+    await publish(rows, rows);
+    const { results } = await screen(
+      ['Ann Elizabeth', 'Ann E.', 'Ann Peter', 'Ann Z'].map((first_name) => ({
+        ...party,
+        last_name: 'Example',
+        first_name,
+        middle_name: 'Wilma',
+      })),
+    );
+    const split = (middle: string) => ({
+      name: `ANN ${middle} EXAMPLE`,
+      match: {
+        mode: 'fuzzy',
+        fields_matched: ['last_name', 'given_name_split'],
+        similarity: { first: 1 },
+        corroboration: { middle_name: 'mismatch' },
+      },
+    });
+    // Even conflicting initials retain the independent whole-field ANN vs ANN Z match.
+    const whole = (middle: string) => ({
+      name: `ANN ${middle} EXAMPLE`,
+      match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name'] },
+    });
+    expect(results).toMatchObject([
+      { hits: [split('E'), split('ELIZABETH')], reinstated: [] },
+      { hits: [split('E'), split('ELIZABETH'), split('ELLEN'), whole('P')], reinstated: [] },
+      { hits: [split('P')], reinstated: [] },
+      { hits: [whole('E'), whole('ELIZABETH'), whole('ELLEN'), whole('P')], reinstated: [] },
+    ]);
+  });
+
+  it('uses only leading evidence with blank or suffix-only middle fields in standard mode', async () => {
+    const rows = ['', 'JR', 'ELLA'].map((MIDNAME) => ({
+      LASTNAME: 'EXAMPLE',
+      FIRSTNAME: 'AMY',
+      MIDNAME,
+    }));
+    rows.push({ LASTNAME: 'EXAMPLE', FIRSTNAME: 'AMY ELIZABETH', MIDNAME: '' });
+    config.redactPii = false;
+    await publish(rows, rows);
+    const input = {
+      ...party,
+      last_name: 'Example',
+      first_name: 'Amy Elizabeth',
+      middle_name: 'Lou',
+    };
+    const { results } = await screen([
+      input,
+      { ...input, match_mode: 'prefix' },
+      { ...input, last_name: 'Unrelated' },
+    ]);
+    const leading = {
+      mode: 'fuzzy',
+      fields_matched: ['last_name', 'first_name_leading'],
+      similarity: { first: 1 },
+      corroboration: { middle_name: 'not_on_file' },
+    };
+    const exact = { name: 'AMY ELIZABETH EXAMPLE' };
+    expect(results).toMatchObject([
+      {
+        total: 3,
+        hits: [
+          { ...exact, match: { mode: 'strict' } },
+          { name: 'AMY EXAMPLE', match: leading },
+          { name: 'AMY JR EXAMPLE', match: leading },
+        ],
+        reinstated: [exact],
+      },
+      { hits: [{ ...exact, match: { mode: 'prefix' } }], reinstated: [exact] },
+      { total: 0, hits: [], reinstated: [] },
+    ]);
+  });
+
   it('uses split given names and an initial-only row’s full middle name in standard mode', async () => {
     await publish([
       { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'JOHN', MIDNAME: 'PHILIP' },
@@ -632,7 +858,7 @@ describe('screening regressions', () => {
     ]);
     expect(results).toMatchObject([
       {
-        total: 1,
+        total: 2,
         hits: [
           {
             name: 'JOHN PHILIP SYNTHWICK',
@@ -640,6 +866,14 @@ describe('screening regressions', () => {
               mode: 'fuzzy',
               fields_matched: ['last_name', 'given_name_split'],
               corroboration: { middle_name: 'mismatch' },
+            },
+          },
+          {
+            name: 'JOHN SYNTHWICK',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'first_name_leading'],
+              corroboration: { middle_name: 'not_on_file' },
             },
           },
         ],
@@ -655,8 +889,14 @@ describe('screening regressions', () => {
         ],
       },
       {
-        total: 1,
-        hits: [{ name: 'JOHN ALEXANDRIA SYNTHWICK', match: { mode: 'fuzzy' } }],
+        total: 2,
+        hits: [
+          { name: 'JOHN ALEXANDRIA SYNTHWICK', match: { mode: 'fuzzy' } },
+          {
+            name: 'JOHN SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name_leading'] },
+          },
+        ],
       },
       { total: 4, hits: Array.from({ length: 4 }, () => ({ match: { mode: 'strict' } })) },
       { total: 0, hits: [] },

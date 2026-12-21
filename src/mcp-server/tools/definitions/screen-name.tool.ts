@@ -88,7 +88,7 @@ const hit = screeningRecords.active
               .number()
               .optional()
               .describe(
-                'Given-name similarity. For given_name_split, the lower of the first- and middle-name scores. For first_name_from_middle, the score against the published middle name.',
+                'Given-name similarity. given_name_split uses the lower component score for full names. An agreeing middle initial or first_name_leading uses only the leading first-name score. first_name_from_middle scores against MIDNAME.',
               ),
             name: z.number().optional().describe('Whole-name similarity for a business.'),
           })
@@ -97,7 +97,7 @@ const hit = screeningRecords.active
         fields_matched: z
           .array(z.string())
           .describe(
-            'Name fields or tokens that produced the candidate. given_name_split compares the supplied given names with FIRSTNAME and MIDNAME. first_name_from_middle marks a MIDNAME match when FIRSTNAME is an initial. first_name_part marks an exact multi-character token in a multi-word FIRSTNAME with a qualifying surname in standard active screening. name_truncated marks a business name that fills OIG’s 30-character field and begins the supplied name.',
+            'Name fields or tokens that produced the candidate. given_name_split compares the supplied given names with FIRSTNAME and MIDNAME, allowing a middle initial on either side. first_name_leading matches the leading given name when normalized MIDNAME is empty. first_name_from_middle marks a MIDNAME match when FIRSTNAME is an initial. first_name_part marks an exact multi-character token in a multi-word FIRSTNAME with a qualifying surname in standard active screening. name_truncated marks a business name that fills OIG’s 30-character field and begins the supplied name, including equivalent spellings of legal designations.',
           ),
         corroboration,
       })

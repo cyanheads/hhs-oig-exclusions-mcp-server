@@ -13,12 +13,13 @@ const designations = new Set([
   'LTD',
   ...abbreviatedDesignations,
 ]);
-const expandedDesignations = (
+const widthDesignations = (
   [
     ['PROFESSIONAL LIMITED LIABILITY COMPANY', 'PLLC'],
     ['LIMITED LIABILITY COMPANY', 'LLC'],
     ['LIMITED LIABILITY PARTNERSHIP', 'LLP'],
     ['PROFESSIONAL CORPORATION', 'PC'],
+    ['CORPORATION', 'CORP'],
     ['PROFESSIONAL ASSOCIATION', 'PA'],
     ['LIMITED PARTNERSHIP', 'LP'],
     ['INCORPORATED', 'INC'],
@@ -26,6 +27,8 @@ const expandedDesignations = (
     ['LIMITED', 'LTD'],
   ] as const
 ).map(([form, name]) => ({ form, name, words: form.split(' ') }));
+// Ordinary suffixes like CORPORATION already have a fallback when stripping leaves no name.
+const expandedDesignations = widthDesignations.filter(({ form }) => !designations.has(form));
 const expandedForms = new Set<string>(expandedDesignations.map(({ form }) => form));
 const maxDesignationLetters = Math.max(
   ...Array.from(abbreviatedDesignations, (name) => name.length),
@@ -223,7 +226,7 @@ export function* completeEntityPrefixes(published: string): Iterable<string> {
 export function* expandedEntityPrefixes(published: string): Iterable<string> {
   const tokens = published.split(' ');
   const suffix = trailingDesignation(tokens, tokens.length);
-  for (const { form, name, words } of expandedDesignations) {
+  for (const { form, name, words } of widthDesignations) {
     if (suffix?.start && suffix.name === name) {
       yield [...tokens.slice(0, suffix.start), form].join(' ');
     }

@@ -64,7 +64,7 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
   const entityVariants: Map<string, NameRow[]> = new Map();
   const entityPrefixes: Map<string, EntityPrefix[]> = new Map();
 
-  function addPrefix(prefix: string, row: NameRow, wholeToken: boolean) {
+  function addPrefix(prefix: string, row: NameRow, wholeToken: boolean, tails: string[] = []) {
     const variant = entityPrefixVariant(prefix);
     const joinedFinalInitial = / [A-Z]$/.test(prefix) && variant.at(-2) !== ' ';
     const entry = {
@@ -72,7 +72,7 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
       variant,
       wholeToken,
       variantWholeToken: wholeToken || joinedFinalInitial || endsWithEntityDesignation(prefix),
-      longerQualifierTails: longerQualifierTails(prefix),
+      longerQualifierTails: tails,
     };
     const existing = entityPrefixes.get(prefix);
     if (existing) existing.push(entry);
@@ -102,7 +102,11 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
           const conjunction = prefix.replace(/ AN?$/, ' &');
           if (conjunction !== prefix) addPrefix(conjunction, row, true);
         }
-        for (const completion of expandedEntityPrefixes(prefix)) addPrefix(completion, row, true);
+        // Literal LIMITED may lead into PARTNERSHIP. An expansion from LTD may not.
+        for (const completion of expandedEntityPrefixes(prefix)) {
+          if (completion !== prefix)
+            addPrefix(completion, row, true, longerQualifierTails(completion));
+        }
       }
       continue;
     }
