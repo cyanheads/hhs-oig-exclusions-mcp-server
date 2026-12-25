@@ -33,7 +33,7 @@ const item = z
 
 export const screenIdentifierTool = tool('oig_screen_identifier', {
   description:
-    'Screen exact NPIs, UPINs, or previously returned exclusion IDs against active LEIE rows and retained reinstatement supplements. Resubmit identifiers deferred beyond the first 100 unchanged. If a held exclusion ID stops resolving, rescreen by name with oig_screen_name.',
+    'Screen exact NPIs, UPINs, or previously returned exclusion IDs against active LEIE rows and retained reinstatement supplements. Resubmit identifiers deferred beyond the first 100 unchanged. Most LEIE rows omit NPI and UPIN, so a not_found or reinstated NPI or UPIN lookup still warrants name screening with oig_screen_name; if a held exclusion ID stops resolving, rescreen by name with oig_screen_name.',
   annotations: localRead,
   input: privateInput(
     {

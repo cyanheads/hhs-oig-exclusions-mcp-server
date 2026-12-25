@@ -154,29 +154,76 @@ export function projectReinstatements<Fields extends object>(
   });
 }
 
+type ProjectedActive = ReturnType<typeof projectActive>;
+type ProjectedReinstatement = ReturnType<typeof projectReinstatement>;
+
+/** Options tailoring screening guidance to unmatched NPI listings or exact NPI/UPIN lookups. */
+export interface ScreeningNoticeOptions {
+  activeTotal?: number | undefined;
+  identifierType?: 'npi' | 'upin' | undefined;
+  npiListings?:
+    | {
+        exclusions: readonly ProjectedActive[];
+        reinstated: readonly ProjectedReinstatement[];
+      }
+    | undefined;
+}
+
 /** Guidance for screen results based on the evidence actually returned. */
 export function screeningNotice(
   listAsOf: string,
-  active: readonly ReturnType<typeof projectActive>[],
-  reinstated: readonly ReturnType<typeof projectReinstatement>[],
-  activeTotal = active.length,
+  active: readonly ProjectedActive[],
+  reinstated: readonly ProjectedReinstatement[],
+  options: ScreeningNoticeOptions = {},
 ): string {
-  const messages = [
-    activeTotal
-      ? `Active-list candidates matched the LEIE snapshot dated ${listAsOf}. ${verifyCandidate}`
-      : `No active-list candidates matched the LEIE snapshot dated ${listAsOf}. This result does not establish clearance. Screen nicknames and former names separately and consult the OIG Online Searchable Database at ${verificationUrl}. The LEIE omits CMS exclusions outside this OIG feed. See ${faqUrl}.`,
-  ];
-  if (active.some((row) => row.future_effective)) {
+  const activeTotal = options.activeTotal ?? active.length;
+  const npiExclusions = options.npiListings?.exclusions ?? [];
+  const npiReinstated = options.npiListings?.reinstated ?? [];
+  const hasNpiListings = npiExclusions.length > 0 || npiReinstated.length > 0;
+  const messages: string[] = [];
+
+  if (hasNpiListings) {
+    messages.push(
+      'The supplied NPI is on file for LEIE rows under another name. Review npi_listings.',
+    );
+  }
+
+  if (activeTotal) {
+    messages.push(
+      `Active-list candidates matched the LEIE snapshot dated ${listAsOf}. ${verifyCandidate}`,
+    );
+  } else {
+    const noMatchLead = hasNpiListings
+      ? 'No active-list names matched'
+      : 'No active-list candidates matched';
+    const followUp = options.identifierType
+      ? `OIG publishes no ${options.identifierType.toUpperCase()} for most LEIE rows, so an excluded party can be missing from this lookup. Screen the name with oig_screen_name, and consult the OIG Online Searchable Database at ${verificationUrl}.`
+      : `Screen nicknames and former names separately and consult the OIG Online Searchable Database at ${verificationUrl}.`;
+    messages.push(
+      `${noMatchLead} the LEIE snapshot dated ${listAsOf}. This result does not establish clearance. ${followUp} The LEIE omits CMS exclusions outside this OIG feed. See ${faqUrl}.`,
+    );
+    if (npiExclusions.length > 0) {
+      messages.push(verifyCandidate);
+    }
+  }
+
+  if (
+    active.some((row) => row.future_effective) ||
+    npiExclusions.some((row) => row.future_effective)
+  ) {
     messages.push(
       'Some candidates have an exclusion date later than today. The date is the effective date published by OIG.',
     );
   }
-  if (active.some((row) => row.waiver !== null)) {
+  if (
+    active.some((row) => row.waiver !== null) ||
+    npiExclusions.some((row) => row.waiver !== null)
+  ) {
     messages.push(
       `The waiver fields reflect the published record. Verify program, service and location restrictions at ${waiverUrl}.`,
     );
   }
-  if (reinstated.length) {
+  if (reinstated.length || npiReinstated.length) {
     messages.push(
       `Reinstatement dates and supplement months are shown separately. Check identity and current eligibility with OIG. See ${downloadsUrl}.`,
     );

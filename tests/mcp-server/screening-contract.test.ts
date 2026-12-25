@@ -11,6 +11,11 @@ import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-r
 import { screenIdentifierTool } from '../../src/mcp-server/tools/definitions/screen-identifier.tool.js';
 import { screenNameTool } from '../../src/mcp-server/tools/definitions/screen-name.tool.js';
 import { searchExclusionsTool } from '../../src/mcp-server/tools/definitions/search-exclusions.tool.js';
+import {
+  joinedInitials,
+  normalizeName,
+  splitGivenName,
+} from '../../src/services/leie/normalize-name.js';
 import { refreshMirror } from '../../src/services/mirror/refresh-mirror.js';
 import { closeServingMirror } from '../../src/services/mirror/serving-mirror.js';
 import { openSqlite } from '../../src/services/mirror/sqlite.js';
@@ -236,7 +241,16 @@ describe('screening regressions', () => {
     expect(results).toMatchObject([
       lee,
       lee,
-      { hits: [{ name: 'LEE ANNA SYNTHWICK', match: part }], reinstated: [] },
+      {
+        hits: [
+          { name: 'LEE ANNA SYNTHWICK', match: part },
+          {
+            name: 'LEE ANN SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name_from_middle'] },
+          },
+        ],
+        reinstated: [],
+      },
       {
         total: 21,
         next_offset: 10,
@@ -743,18 +757,55 @@ describe('screening regressions', () => {
     ]);
   });
 
-  it('keeps a qualifying whole-name or first-initial route without a middle name', async () => {
+  it('prefers first_name_leading when stronger than whole-field without promoting single initials', async () => {
     const rows = [
       { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'ELIZABETH' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'ELIZABETH ANN' },
       { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'E' },
     ];
     await publish(rows, rows);
-    const { results } = await screen([{ ...party, first_name: 'Elizabeth A' }]);
+    const { results } = await screen([
+      { ...party, first_name: 'Elizabeth A' },
+      { ...party, first_name: 'E. Elizabeth' },
+      { ...party, first_name: 'E. A.' },
+    ]);
     expect(results).toMatchObject([
       {
         hits: [
-          { match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name'] } },
-          { match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] } },
+          {
+            name: 'ELIZABETH SYNTHWICK',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'first_name_leading'],
+              similarity: { first: 1 },
+            },
+          },
+          {
+            name: 'ELIZABETH ANN SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name'] },
+          },
+          {
+            name: 'E SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+          },
+        ],
+        reinstated: [],
+      },
+      {
+        hits: [
+          {
+            name: 'E SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+          },
+        ],
+        reinstated: [],
+      },
+      {
+        hits: [
+          {
+            name: 'E SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+          },
         ],
         reinstated: [],
       },
@@ -901,6 +952,624 @@ describe('screening regressions', () => {
       { total: 4, hits: Array.from({ length: 4 }, () => ({ match: { mode: 'strict' } })) },
       { total: 0, hits: [] },
     ]);
+  });
+
+  it('preserves suffix refusals, non-title tokens, last/middle names, prefix spacing, and unjoined fuzzy scoring', async () => {
+    for (const sample of ['J.R.', 'S.R.', 'I.V.', 'Sir John', 'Do John', 'St. Clair']) {
+      const normalized = normalizeName(sample, 'first');
+      expect(normalizeName(normalized, 'first')).toBe(normalized);
+    }
+    expect(normalizeName('Dr. Smith', 'last')).toBe('DR SMITH');
+    expect(normalizeName('Sr. Maria', 'last')).toBe('SR MARIA');
+    expect(normalizeName('Dr. Lee', 'middle')).toBe('DR LEE');
+    expect(normalizeName('Sir John', 'first')).toBe('SIR JOHN');
+    expect(normalizeName('Do John', 'first')).toBe('DO JOHN');
+    expect(normalizeName('St. Clair', 'first')).toBe('ST CLAIR');
+
+    const rows = [
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'J R' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'S R' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'I V' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'C THOMAS' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'J', MIDNAME: 'B' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'J' },
+      { LASTNAME: 'SYNTHWICK', FIRSTNAME: 'ALI' },
+    ];
+    await publish(rows, rows);
+
+    const redacted = await screen([
+      { ...party, first_name: 'JR' },
+      { ...party, first_name: 'SR' },
+      { ...party, first_name: 'IV' },
+      { ...party, first_name: 'J.R.' },
+      { ...party, first_name: 'S.R.' },
+      { ...party, first_name: 'I.V.' },
+      { ...party, first_name: 'J.B.' },
+      { ...party, first_name: 'JB' },
+      { ...party, first_name: 'A. L.' },
+    ]);
+    expect(redacted.results).toMatchObject([
+      { status: 'refused', reason: 'pii_redacted' },
+      { status: 'refused', reason: 'pii_redacted' },
+      { status: 'refused', reason: 'pii_redacted' },
+      {
+        status: 'screened',
+        query: { first_name: 'J R' },
+        hits: [
+          { name: 'J R SYNTHWICK', match: { mode: 'strict' } },
+          {
+            name: 'J B SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+          },
+          {
+            name: 'J SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+          },
+        ],
+        reinstated: [{ name: 'J R SYNTHWICK' }],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'S R' },
+        hits: [{ name: 'S R SYNTHWICK', match: { mode: 'strict' } }],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'I V' },
+        hits: [{ name: 'I V SYNTHWICK', match: { mode: 'strict' } }],
+      },
+      {
+        status: 'screened',
+        hits: [
+          {
+            name: 'J B SYNTHWICK',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'given_name_split'],
+              similarity: { first: 1 },
+            },
+          },
+          {
+            name: 'J SYNTHWICK',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+          },
+        ],
+      },
+      {
+        status: 'screened',
+        hits: expect.arrayContaining([
+          expect.objectContaining({
+            name: 'J SYNTHWICK',
+            match: expect.objectContaining({
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'first_initial'],
+            }),
+          }),
+        ]),
+      },
+      { status: 'screened', total: 0, hits: [] },
+    ]);
+
+    config.redactPii = false;
+    await publish(rows, rows);
+    const fullDetail = await screen([
+      { ...party, first_name: 'JR' },
+      { ...party, first_name: 'SR' },
+      { ...party, first_name: 'IV' },
+      { ...party, first_name: 'C T', match_mode: 'prefix' },
+    ]);
+    expect(fullDetail.results).toMatchObject([
+      { status: 'refused', reason: 'missing_name' },
+      { status: 'refused', reason: 'missing_name' },
+      { status: 'refused', reason: 'missing_name' },
+      {
+        status: 'screened',
+        query: { first_name: 'C T' },
+        hits: [{ name: 'C THOMAS SYNTHWICK', match: { mode: 'prefix' } }],
+      },
+    ]);
+  });
+
+  it('ranks exact blank-middle first_name_leading ahead of weaker fuzzy matches', async () => {
+    const rows = [
+      { LASTNAME: 'GARCIA', FIRSTNAME: 'MARITZA' },
+      { LASTNAME: 'GARCIA', FIRSTNAME: 'MARILU' },
+      { LASTNAME: 'GARCIA', FIRSTNAME: 'MARIA', MIDNAME: 'LOUISA' },
+      { LASTNAME: 'GARCIA', FIRSTNAME: 'MARIA' },
+      { LASTNAME: 'GARCIA', FIRSTNAME: 'MARIA', MIDNAME: 'ISABEL' },
+      { LASTNAME: 'GARCIA', FIRSTNAME: 'MARIELA' },
+    ];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'individual', last_name: 'Garcia', first_name: 'Maria Elena' },
+    ]);
+    const screened = results[0];
+    if (screened?.status !== 'screened') throw new Error('Expected a screened result.');
+    expect(screened.hits.map((hit) => [hit.name, hit.match.fields_matched[1]])).toEqual([
+      ['MARIA GARCIA', 'first_name_leading'],
+      ['MARITZA GARCIA', 'first_name_leading'],
+      ['MARIELA GARCIA', 'first_name_leading'],
+      ['MARILU GARCIA', 'first_name_leading'],
+      ['MARIA LOUISA GARCIA', 'first_name'],
+      ['MARIA ISABEL GARCIA', 'first_name'],
+    ]);
+    expect(screened.hits[0]?.match.similarity?.first).toBe(1);
+    expect(screened.hits[2]?.match.similarity?.first).toBeGreaterThan(0.94);
+    expect(screened.hits[4]?.match.similarity?.first).toBeLessThan(0.9);
+  });
+
+  it('matches full-FIRSTNAME middle names behind all higher fuzzy routes without demoting stronger hits', async () => {
+    const rows = [
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ADRIANA', MIDNAME: 'ELIZABETH' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'E' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ELISABETH' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'E', MIDNAME: 'ELIZABETH' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ELIZABETH MARIE' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ELIZABETH' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'MARNIE', MIDNAME: 'MARIE' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ADRIANA', MIDNAME: 'MARIE' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ELIZABETH', MIDNAME: 'ANN' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ADRIANA', MIDNAME: 'ELIZABETH ANN' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'E', MIDNAME: 'ELIZABETH ANN' },
+    ];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Elizabeth' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Marie' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Elizabeth Ann' },
+    ]);
+
+    const elizabeth = results[0];
+    if (elizabeth?.status !== 'screened') throw new Error('Expected a screened result.');
+    expect(
+      elizabeth.hits.map((hit) => [hit.name, hit.match.mode, hit.match.fields_matched[1]]),
+    ).toEqual([
+      ['ELIZABETH QUXWHITFELD', 'strict', 'first_name'],
+      ['ELIZABETH ANN QUXWHITFELD', 'strict', 'first_name'],
+      ['E ELIZABETH QUXWHITFELD', 'fuzzy', 'first_name_from_middle'],
+      ['ELIZABETH MARIE QUXWHITFELD', 'fuzzy', 'first_name_part'],
+      ['ELISABETH QUXWHITFELD', 'fuzzy', 'first_name'],
+      ['E ELIZABETH ANN QUXWHITFELD', 'fuzzy', 'first_name_from_middle'],
+      ['E QUXWHITFELD', 'fuzzy', 'first_initial'],
+      ['ADRIANA ELIZABETH QUXWHITFELD', 'fuzzy', 'first_name_from_middle'],
+      ['ADRIANA ELIZABETH ANN QUXWHITFELD', 'fuzzy', 'first_name_from_middle'],
+    ]);
+    expect(elizabeth.reinstated.map(({ name }) => name)).toEqual([
+      'ELIZABETH QUXWHITFELD',
+      'ELIZABETH ANN QUXWHITFELD',
+    ]);
+
+    const marie = results[1];
+    if (marie?.status !== 'screened') throw new Error('Expected a screened result.');
+    expect(marie.hits.map((hit) => [hit.name, hit.match.fields_matched[1]])).toEqual([
+      ['ELIZABETH MARIE QUXWHITFELD', 'first_name_part'],
+      ['MARNIE MARIE QUXWHITFELD', 'first_name'],
+      ['ADRIANA MARIE QUXWHITFELD', 'first_name_from_middle'],
+    ]);
+
+    const elizabethAnn = results[2];
+    if (elizabethAnn?.status !== 'screened') throw new Error('Expected a screened result.');
+    expect(elizabethAnn.hits.map((hit) => [hit.name, hit.match.fields_matched[1]])).toEqual([
+      ['ELIZABETH QUXWHITFELD', 'first_name_leading'],
+      ['ELIZABETH ANN QUXWHITFELD', 'given_name_split'],
+      ['E ELIZABETH ANN QUXWHITFELD', 'first_name_from_middle'],
+      ['ELISABETH QUXWHITFELD', 'first_name_leading'],
+      ['E ELIZABETH QUXWHITFELD', 'first_name_from_middle'],
+      ['ELIZABETH MARIE QUXWHITFELD', 'first_name_leading'],
+      ['E QUXWHITFELD', 'first_initial'],
+      ['ADRIANA ELIZABETH ANN QUXWHITFELD', 'first_name_from_middle'],
+      ['ADRIANA ELIZABETH QUXWHITFELD', 'first_name_from_middle'],
+    ]);
+  });
+
+  it('matches initial-first given_name_split on full FIRSTNAME without matching initials or blank middle', async () => {
+    const rows = [
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ADRIANA', MIDNAME: 'ELIZABETH' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ADRIANA', MIDNAME: 'E' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ADRIANA' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'A', MIDNAME: 'ELIZABETH' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ANDREW', MIDNAME: 'JOHN' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'BARBARA', MIDNAME: 'JOHN' },
+    ];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'A. Elizabeth' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'A. Elisabeth' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'A. E.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'A. John' },
+    ]);
+    expect(results).toMatchObject([
+      {
+        total: 2,
+        hits: [
+          {
+            name: 'ADRIANA ELIZABETH QUXWHITFELD',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'given_name_split'],
+              similarity: { first: 1 },
+            },
+          },
+          {
+            name: 'A ELIZABETH QUXWHITFELD',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'given_name_split'],
+              similarity: { first: 1 },
+            },
+          },
+        ],
+        reinstated: [],
+      },
+      {
+        total: 2,
+        hits: [
+          {
+            name: 'ADRIANA ELIZABETH QUXWHITFELD',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'given_name_split'] },
+          },
+          {
+            name: 'A ELIZABETH QUXWHITFELD',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'given_name_split'] },
+          },
+        ],
+        reinstated: [],
+      },
+      {
+        total: 1,
+        hits: [
+          {
+            name: 'A ELIZABETH QUXWHITFELD',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'given_name_split'] },
+          },
+        ],
+        reinstated: [],
+      },
+      {
+        total: 3,
+        hits: [
+          {
+            name: 'ANDREW JOHN QUXWHITFELD',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'given_name_split'],
+              similarity: { first: 1 },
+            },
+          },
+          {
+            name: 'A ELIZABETH QUXWHITFELD',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+          },
+          {
+            name: 'BARBARA JOHN QUXWHITFELD',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name_from_middle'] },
+          },
+        ],
+        reinstated: [],
+      },
+    ]);
+  });
+
+  it('pages demoted first_name_from_middle candidates and leaves prefix mode unchanged', async () => {
+    const rows = Array.from({ length: 12 }, (_, index) => ({
+      LASTNAME: 'QUXWHITFELD',
+      FIRSTNAME: `ZOE${index}`,
+      MIDNAME: 'ELIZABETH',
+    }));
+    config.redactPii = false;
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Elizabeth' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Elizabeth', offset: 10 },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Elizabeth', offset: 20 },
+      {
+        kind: 'individual',
+        last_name: 'Quxwhitfeld',
+        first_name: 'Elizabeth',
+        match_mode: 'prefix',
+      },
+    ]);
+    expect(results).toMatchObject([
+      { total: 12, fuzzy_capped: true, next_offset: 10, reinstated: [] },
+      { total: 12, fuzzy_capped: false, next_offset: null, reinstated: [] },
+      {
+        total: 12,
+        hits: [],
+        fuzzy_capped: false,
+        next_offset: null,
+        notice: expect.stringContaining('no further'),
+      },
+      { total: 0, hits: [], prefix_capped: false, next_offset: null, reinstated: [] },
+    ]);
+    if (results[0]?.status !== 'screened' || results[1]?.status !== 'screened') {
+      throw new Error('Expected screened results.');
+    }
+    expect(results[0].hits).toHaveLength(10);
+    expect(results[1].hits).toHaveLength(2);
+  });
+
+  it('strips leading courtesy titles in first_name and splitGivenName while preserving standalone DR and suffix refusals', async () => {
+    const rows = [
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'CAROLYN' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'DR' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'MARY' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'CHRISTOPHERJOHN' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ADRIANA', MIDNAME: 'ELIZABETH' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'MARIA' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'MARITZA' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'J', MIDNAME: 'B' },
+    ];
+    await publish(rows, rows);
+
+    const titledCarolyns = [
+      'Dr. Carolyn',
+      'Mr. Carolyn',
+      'Mrs. Carolyn',
+      'Ms. Carolyn',
+      'Miss Carolyn',
+      'Prof. Carolyn',
+      'Rev. Carolyn',
+      'Fr. Carolyn',
+      'Sr. Carolyn',
+      'Sister Carolyn',
+      'Rev. Dr. Carolyn',
+      'Prof. Dr. Carolyn',
+    ];
+    const { results } = await screen([
+      ...titledCarolyns.map((first_name) => ({
+        kind: 'individual' as const,
+        last_name: 'Quxwhitfeld',
+        first_name,
+      })),
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'DR' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr. Jr.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Rev. Sr.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Sr. Mary' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Mary Sr.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr. Mary Jr.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr. Christopherjohn' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr. A. Elizabeth' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr. Maria Elena' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr. J. B.' },
+    ]);
+
+    for (let i = 0; i < titledCarolyns.length; i++) {
+      expect(results[i]).toMatchObject({
+        status: 'screened',
+        query: { first_name: 'CAROLYN' },
+        total: 1,
+        hits: [{ name: 'CAROLYN QUXWHITFELD', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'CAROLYN QUXWHITFELD' }],
+      });
+    }
+    const offset = titledCarolyns.length;
+    expect(results.slice(offset)).toMatchObject([
+      {
+        status: 'screened',
+        query: { first_name: 'DR' },
+        hits: [{ name: 'DR QUXWHITFELD', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'DR QUXWHITFELD' }],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'DR' },
+        hits: [{ name: 'DR QUXWHITFELD', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'DR QUXWHITFELD' }],
+      },
+      { status: 'refused', reason: 'pii_redacted' },
+      { status: 'refused', reason: 'pii_redacted' },
+      {
+        status: 'screened',
+        query: { first_name: 'MARY' },
+        hits: [{ name: 'MARY QUXWHITFELD', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'MARY QUXWHITFELD' }],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'MARY' },
+        hits: [{ name: 'MARY QUXWHITFELD', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'MARY QUXWHITFELD' }],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'MARY' },
+        hits: [{ name: 'MARY QUXWHITFELD', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'MARY QUXWHITFELD' }],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'CHRISTOPHERJOHN' },
+        hits: [{ name: 'CHRISTOPHERJOHN QUXWHITFELD', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'CHRISTOPHERJOHN QUXWHITFELD' }],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'A ELIZABETH' },
+        hits: [
+          {
+            name: 'ADRIANA ELIZABETH QUXWHITFELD',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'given_name_split'],
+              similarity: { first: 1 },
+            },
+          },
+        ],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'MARIA ELENA' },
+        hits: [
+          {
+            name: 'MARIA QUXWHITFELD',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'first_name_leading'],
+              similarity: { first: 1 },
+            },
+          },
+          {
+            name: 'MARITZA QUXWHITFELD',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name_leading'] },
+          },
+        ],
+      },
+      {
+        status: 'screened',
+        query: { first_name: 'J B' },
+        hits: [
+          {
+            name: 'J B QUXWHITFELD',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'given_name_split'],
+              similarity: { first: 1 },
+            },
+          },
+        ],
+      },
+    ]);
+    expect(splitGivenName('Dr. A. Elizabeth')).toEqual({ first: 'A', middle: 'ELIZABETH' });
+    expect(splitGivenName('Dr. J. B.')).toEqual({ first: 'J', middle: 'B' });
+
+    config.redactPii = false;
+    await publish(rows, rows);
+    const fullDetailRefusals = await screen([
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr. Jr.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Rev. Sr.' },
+    ]);
+    expect(fullDetailRefusals.results).toMatchObject([
+      { status: 'refused', reason: 'missing_name' },
+      { status: 'refused', reason: 'missing_name' },
+    ]);
+  });
+
+  it('matches joined and spaced initials strictly across active and reinstatement rows without fuzzy joining', async () => {
+    expect(joinedInitials('J B')).toBe('JB');
+    expect(joinedInitials('R C')).toBe('RC');
+    expect(joinedInitials('J B C')).toBe('JBC');
+    expect(joinedInitials('JB')).toBe('JB');
+    expect(joinedInitials('J')).toBe('J');
+    expect(joinedInitials('')).toBe('');
+    expect(joinedInitials('C THOMAS')).toBe('C THOMAS');
+    expect(joinedInitials('A 1')).toBe('A 1');
+
+    const rows = [
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'JB' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'J B' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'R C' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'J', MIDNAME: 'B' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'J' },
+      { LASTNAME: 'QUXWHITFELD', FIRSTNAME: 'ALI' },
+      { LASTNAME: 'SMITH', FIRSTNAME: 'JB' },
+    ];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'J.B.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'J B' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'J.B. Jr.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'Dr. J. B.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'JB' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'RC' },
+      { kind: 'individual', last_name: 'Smyth', first_name: 'J.B.' },
+      { kind: 'individual', last_name: 'Quxwhitfeld', first_name: 'A. L.' },
+    ]);
+
+    const bothJbStrict = [
+      {
+        name: 'JB QUXWHITFELD',
+        match: {
+          mode: 'strict',
+          fields_matched: ['last_name', 'first_name'],
+          similarity: { last: 1, first: 1 },
+        },
+      },
+      {
+        name: 'J B QUXWHITFELD',
+        match: {
+          mode: 'strict',
+          fields_matched: ['last_name', 'first_name'],
+          similarity: { last: 1, first: 1 },
+        },
+      },
+    ];
+    const bothJbReinstated = [{ name: 'JB QUXWHITFELD' }, { name: 'J B QUXWHITFELD' }];
+    for (let i = 0; i < 4; i++) {
+      expect(results[i]).toMatchObject({
+        status: 'screened',
+        query: { first_name: 'J B' },
+        hits: [
+          ...bothJbStrict,
+          {
+            name: 'J B QUXWHITFELD',
+            match: {
+              mode: 'fuzzy',
+              fields_matched: ['last_name', 'given_name_split'],
+              similarity: { first: 1 },
+            },
+          },
+          {
+            name: 'J QUXWHITFELD',
+            match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+          },
+        ],
+        reinstated: bothJbReinstated,
+      });
+    }
+    expect(results[4]).toMatchObject({
+      status: 'screened',
+      query: { first_name: 'JB' },
+      hits: [
+        ...bothJbStrict,
+        {
+          name: 'J B QUXWHITFELD',
+          match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+        },
+        {
+          name: 'J QUXWHITFELD',
+          match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_initial'] },
+        },
+      ],
+      reinstated: bothJbReinstated,
+    });
+    expect(results[5]).toMatchObject({
+      status: 'screened',
+      query: { first_name: 'RC' },
+      hits: [
+        {
+          name: 'R C QUXWHITFELD',
+          match: {
+            mode: 'strict',
+            fields_matched: ['last_name', 'first_name'],
+            similarity: { last: 1, first: 1 },
+          },
+        },
+      ],
+      reinstated: [{ name: 'R C QUXWHITFELD' }],
+    });
+    expect(results[6]).toMatchObject({
+      status: 'screened',
+      query: { last_name: 'SMYTH', first_name: 'J B' },
+      hits: [
+        {
+          name: 'JB SMITH',
+          match: {
+            mode: 'fuzzy',
+            fields_matched: ['last_name', 'first_name'],
+            similarity: { first: 1 },
+          },
+        },
+      ],
+      reinstated: [],
+    });
+    expect(results[7]).toMatchObject({
+      status: 'screened',
+      query: { first_name: 'A L' },
+      total: 0,
+      hits: [],
+      reinstated: [],
+    });
   });
 
   it('corroborates a single agreeing middle initial in either direction', async () => {
@@ -1084,6 +1753,646 @@ describe('screening regressions', () => {
       notice: expect.stringContaining('No active-list candidates matched'),
     });
   });
+
+  it('keeps existing identifier guidance for listed, invalid, and exclusion_id lookups and unaffected name notices', async () => {
+    const listedNpi = '1000000004';
+    const unusedNpi = '1000000012';
+    const listedId = createHash('sha256')
+      .update('SYNTHWICK|ROBOT|TEST||1128a1|20240101')
+      .digest('hex')
+      .slice(0, 16);
+    const reinstatedOnlyId = createHash('sha256')
+      .update('REINONLY|ALEX|||1128a1|20230501')
+      .digest('hex')
+      .slice(0, 16);
+    await publish(
+      [
+        { ...person, NPI: listedNpi, UPIN: 'T12345' },
+        { LASTNAME: 'SMITH', FIRSTNAME: 'JO' },
+        { LASTNAME: 'SMITH', FIRSTNAME: 'AL' },
+        { LASTNAME: 'SMITH', FIRSTNAME: 'MI' },
+        { LASTNAME: 'SMITH', FIRSTNAME: 'JB' },
+        { BUSNAME: 'X' },
+      ],
+      [
+        { ...person, NPI: listedNpi, UPIN: 'T12345' },
+        { LASTNAME: 'REINONLY', FIRSTNAME: 'ALEX', EXCLDATE: '20230501' },
+      ],
+    );
+    const identifierOutput = screenIdentifierTool.output.parse(
+      success(
+        await runToolContract(screenIdentifierTool, {
+          identifiers: [
+            { type: 'npi', value: listedNpi },
+            { type: 'upin', value: 'T12345' },
+            { type: 'npi', value: '1234567890' },
+            { type: 'upin', value: '00000' },
+            { type: 'exclusion_id', value: 'not-hex' },
+            { type: 'exclusion_id', value: listedId },
+            { type: 'exclusion_id', value: reinstatedOnlyId },
+            { type: 'exclusion_id', value: 'abcdef0123456789' },
+          ],
+        }),
+      ),
+    );
+    const activeListedGuidance =
+      'Active-list candidates matched the LEIE snapshot dated 2026-12-06. Verify candidates with SSN for individuals or EIN for entities in the OIG Online Searchable Database at https://exclusions.oig.hhs.gov/. Keep SSN and EIN out of tool calls. Reinstatement dates and supplement months are shown separately. Check identity and current eligibility with OIG. See https://oig.hhs.gov/exclusions/leie-database-supplement-downloads/.';
+    const ordinaryNoMatch =
+      'No active-list candidates matched the LEIE snapshot dated 2026-12-06. This result does not establish clearance. Screen nicknames and former names separately and consult the OIG Online Searchable Database at https://exclusions.oig.hhs.gov/. The LEIE omits CMS exclusions outside this OIG feed. See https://oig.hhs.gov/faqs/exclusions-faq/.';
+    expect(identifierOutput.results.map(({ status, guidance }) => ({ status, guidance }))).toEqual([
+      { status: 'listed', guidance: activeListedGuidance },
+      { status: 'listed', guidance: activeListedGuidance },
+      { status: 'invalid', guidance: 'Supply a 10-digit NPI with a valid CMS check digit.' },
+      {
+        status: 'invalid',
+        guidance:
+          'Supply a UPIN with five or six ASCII letters or digits. All-zero values are absent.',
+      },
+      {
+        status: 'invalid',
+        guidance: 'Supply a previously returned 16-character hexadecimal exclusion ID.',
+      },
+      { status: 'listed', guidance: activeListedGuidance },
+      {
+        status: 'reinstated',
+        guidance: `${ordinaryNoMatch} Reinstatement dates and supplement months are shown separately. Check identity and current eligibility with OIG. See https://oig.hhs.gov/exclusions/leie-database-supplement-downloads/.`,
+      },
+      {
+        status: 'not_found',
+        guidance: `Rescreen the name with oig_screen_name. A profile correction or an expired reinstatement supplement can make a held ID disappear. ${ordinaryNoMatch}`,
+      },
+    ]);
+
+    const nameOutput = await screen([
+      { kind: 'individual', first_name: 'Jo', last_name: 'Smith' },
+      { kind: 'individual', first_name: 'Al', last_name: 'Smith' },
+      { kind: 'individual', first_name: 'Mi', last_name: 'Smith' },
+      { kind: 'individual', first_name: 'JB', last_name: 'Smith' },
+      { kind: 'individual', first_name: 'J. Thomas', last_name: 'Smith' },
+      { kind: 'entity', name: 'X' },
+      { kind: 'entity', name: 'No Match Entity', npi: unusedNpi },
+      { kind: 'individual', first_name: 'Robot', last_name: 'Synthwick', npi: listedNpi },
+    ]);
+    for (const entry of nameOutput.results) {
+      expect(entry.status).toBe('screened');
+      expect(entry.notice).not.toContain('This entry gives only');
+      expect(entry.notice).not.toContain('Review npi_listings');
+      expect('npi_listings' in entry).toBe(false);
+    }
+
+    config.redactPii = false;
+    await closeServingMirror();
+    await publish([{ LASTNAME: 'SMITH', FIRSTNAME: 'JOHN' }]);
+    const prefixOutput = await screen([
+      { kind: 'individual', first_name: 'J', last_name: 'S', match_mode: 'prefix' },
+    ]);
+    expect(prefixOutput.results[0]).toMatchObject({ status: 'screened', total: 1 });
+    expect(prefixOutput.results[0]?.notice).not.toContain('This entry gives only');
+  });
+
+  it('explains sparse NPI and UPIN coverage on not_found and reinstated identifier lookups', async () => {
+    const reinstatedNpi = '1000000020';
+    const missingNpi = '1000000038';
+    await publish(
+      [{ BUSNAME: 'ACTIVE WITHOUT IDS' }],
+      [
+        { BUSNAME: 'REINSTATED BY NPI LLC', NPI: reinstatedNpi },
+        { BUSNAME: 'REINSTATED BY UPIN LLC', UPIN: 'U55555' },
+      ],
+    );
+    const output = screenIdentifierTool.output.parse(
+      success(
+        await runToolContract(screenIdentifierTool, {
+          identifiers: [
+            { type: 'npi', value: missingNpi },
+            { type: 'upin', value: 'ZZZZZ' },
+            { type: 'npi', value: reinstatedNpi },
+            { type: 'upin', value: 'u55555' },
+          ],
+        }),
+      ),
+    );
+    const npiMissing =
+      'No active-list candidates matched the LEIE snapshot dated 2026-12-06. This result does not establish clearance. OIG publishes no NPI for most LEIE rows, so an excluded party can be missing from this lookup. Screen the name with oig_screen_name, and consult the OIG Online Searchable Database at https://exclusions.oig.hhs.gov/. The LEIE omits CMS exclusions outside this OIG feed. See https://oig.hhs.gov/faqs/exclusions-faq/.';
+    const upinMissing = npiMissing.replace('no NPI for', 'no UPIN for');
+    const reinstatedSuffix =
+      'Reinstatement dates and supplement months are shown separately. Check identity and current eligibility with OIG. See https://oig.hhs.gov/exclusions/leie-database-supplement-downloads/.';
+    expect(output.results.map(({ status, guidance }) => ({ status, guidance }))).toEqual([
+      { status: 'not_found', guidance: npiMissing },
+      { status: 'not_found', guidance: upinMissing },
+      { status: 'reinstated', guidance: `${npiMissing} ${reinstatedSuffix}` },
+      { status: 'reinstated', guidance: `${upinMissing} ${reinstatedSuffix}` },
+    ]);
+    for (const entry of output.results) {
+      expect(entry.guidance).not.toContain('Screen nicknames and former names separately');
+    }
+    expect(screenIdentifierTool.description).toMatch(/NPI and UPIN/i);
+    expect(screenIdentifierTool.description).toContain('oig_screen_name');
+  });
+
+  it('appends an initials-only notice in standard mode for individuals regardless of hit count', async () => {
+    await publish([
+      { LASTNAME: 'SMITH', FIRSTNAME: 'J' },
+      { LASTNAME: 'BAKER', FIRSTNAME: 'JB' },
+      { LASTNAME: 'S', FIRSTNAME: 'JOHN' },
+      { LASTNAME: 'S', FIRSTNAME: 'J' },
+      { LASTNAME: 'JONES', FIRSTNAME: 'JOHN' },
+    ]);
+    const firstOnly =
+      'This entry gives only initials for the first name, so rows published with a full first name cannot match. Resubmit with the whole name, or look up the NPI with oig_screen_identifier.';
+    const lastOnly =
+      'This entry gives only an initial for the last name, so rows published with a full last name cannot match. Resubmit with the whole name, or look up the NPI with oig_screen_identifier.';
+    const bothFields =
+      'This entry gives only initials for the first and last names, so rows published with full names cannot match. Resubmit with the whole name, or look up the NPI with oig_screen_identifier.';
+
+    const { results } = await screen([
+      { kind: 'individual', first_name: 'J', last_name: 'Jones' },
+      { kind: 'individual', first_name: 'J. R.', last_name: 'Jones' },
+      { kind: 'individual', first_name: 'Dr. J', last_name: 'Jones' },
+      { kind: 'individual', first_name: 'Dr. J. R.', last_name: 'Jones' },
+      { kind: 'individual', first_name: 'A. B. C.', last_name: 'Jones' },
+      { kind: 'individual', first_name: 'F', middle_name: 'Nicole', last_name: 'Jones' },
+      { kind: 'individual', first_name: 'J', last_name: 'Smith' },
+      { kind: 'individual', first_name: 'J. B.', last_name: 'Baker' },
+      { kind: 'individual', first_name: 'John', last_name: 'Q' },
+      { kind: 'individual', first_name: 'John', last_name: 'S' },
+      { kind: 'individual', first_name: 'J', last_name: 'Q' },
+      { kind: 'individual', first_name: 'J', last_name: 'S' },
+      { kind: 'individual', first_name: 'J.', last_name: 'Jones' },
+      { kind: 'individual', first_name: 'J Jr.', last_name: 'Jones' },
+    ]);
+    const expected: [number, string, number][] = [
+      [0, firstOnly, 0],
+      [1, firstOnly, 0],
+      [2, firstOnly, 0],
+      [3, firstOnly, 0],
+      [4, firstOnly, 0],
+      [5, firstOnly, 0],
+      [6, firstOnly, 1],
+      [7, firstOnly, 1],
+      [8, lastOnly, 0],
+      [9, lastOnly, 1],
+      [10, bothFields, 0],
+      [11, bothFields, 1],
+      [12, firstOnly, 0],
+      [13, firstOnly, 0],
+    ];
+    for (const [idx, suffix, minTotal] of expected) {
+      const entry = results[idx];
+      if (entry?.status !== 'screened') throw new Error(`Expected screened result at ${idx}.`);
+      expect(entry.notice.endsWith(` ${suffix}`), `index ${idx}: ${entry.notice}`).toBe(true);
+      if (minTotal === 0) expect(entry.total).toBe(0);
+      else expect(entry.total).toBeGreaterThanOrEqual(minTotal);
+    }
+    // Verify J. B. -> JB strict joined-initial match still carries the initials-only notice.
+    expect(results[7]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'JB BAKER', match: { mode: 'strict' } }],
+    });
+  });
+
+  it('prevents all-initials inputs from matching full-FIRSTNAME rows via spaced middle names and refuses multi-title-only names', async () => {
+    await publish([
+      { LASTNAME: 'SEAMTEST', FIRSTNAME: 'ADRIANA', MIDNAME: 'B C' },
+      { LASTNAME: 'SEAMTEST', FIRSTNAME: 'ADRIANA', MIDNAME: 'B CARL' },
+      { LASTNAME: 'SEAMTEST', FIRSTNAME: 'WILLIAM', MIDNAME: 'J B' },
+      { LASTNAME: 'SEAMTEST', FIRSTNAME: 'PEGGY', MIDNAME: 'A LEE' },
+      { LASTNAME: 'INITSEAM', FIRSTNAME: 'A', MIDNAME: 'B C' },
+      { LASTNAME: 'SEAMTEST', FIRSTNAME: 'ADRIANA', MIDNAME: 'MARY LOU' },
+      { LASTNAME: 'SEAMTEST', FIRSTNAME: 'ADRIANA', MIDNAME: 'E MARY' },
+      { LASTNAME: 'SEAMTEST', FIRSTNAME: 'DR' },
+    ]);
+    const { results } = await screen([
+      // All-initials inputs must not match full-FIRSTNAME rows through spaced middle names.
+      { kind: 'individual', first_name: 'A. B. C.', last_name: 'Seamtest' },
+      { kind: 'individual', first_name: 'J. B.', last_name: 'Seamtest' },
+      { kind: 'individual', first_name: 'A. L.', last_name: 'Seamtest' },
+      // Controls: initial-FIRSTNAME row still preserves 0.3.2 behavior; multi-char middle tokens still match.
+      { kind: 'individual', first_name: 'B. C.', last_name: 'Initseam' },
+      { kind: 'individual', first_name: 'A. Mary Lou', last_name: 'Seamtest' },
+      { kind: 'individual', first_name: 'A. E. Mary', last_name: 'Seamtest' },
+      // Multi-title-only inputs refuse instead of collapsing to DR, while standalone Dr. still matches DR.
+      { kind: 'individual', first_name: 'Mr. Dr.', last_name: 'Seamtest' },
+      { kind: 'individual', first_name: 'Rev. Dr.', last_name: 'Seamtest' },
+      { kind: 'individual', first_name: 'Sr. Dr.', last_name: 'Seamtest' },
+      { kind: 'individual', first_name: 'Dr.', last_name: 'Seamtest' },
+    ]);
+    expect(results[0]).toMatchObject({ status: 'screened', total: 0, hits: [] });
+    expect(results[1]).toMatchObject({ status: 'screened', total: 0, hits: [] });
+    expect(results[2]).toMatchObject({ status: 'screened', total: 0, hits: [] });
+    expect(results[3]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [
+        {
+          name: 'A B C INITSEAM',
+          match: { mode: 'fuzzy', fields_matched: ['last_name', 'first_name_from_middle'] },
+        },
+      ],
+    });
+    expect(results[4]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [
+        {
+          name: 'ADRIANA MARY LOU SEAMTEST',
+          match: { mode: 'fuzzy', fields_matched: ['last_name', 'given_name_split'] },
+        },
+      ],
+    });
+    expect(results[5]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [
+        {
+          name: 'ADRIANA E MARY SEAMTEST',
+          match: { mode: 'fuzzy', fields_matched: ['last_name', 'given_name_split'] },
+        },
+      ],
+    });
+    expect(results[6]).toMatchObject({ status: 'refused', reason: 'pii_redacted' });
+    expect(results[7]).toMatchObject({ status: 'refused', reason: 'pii_redacted' });
+    expect(results[8]).toMatchObject({ status: 'refused', reason: 'pii_redacted' });
+    expect(results[9]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'DR SEAMTEST', match: { mode: 'strict' } }],
+    });
+  });
+
+  it('surfaces unmatched active, reinstated, and mixed NPI listings with row_id dedup and notice composition', async () => {
+    const activeOnlyNpi = '1000000004';
+    const reinOnlyNpi = '1000000012';
+    const mixedNpi = '1000000020';
+    const multiRowNpi = '1000000038';
+    const extraNpi = '1000000046';
+    const sharedRowIdNpi = '1000000053';
+    await publish(
+      [
+        // row_id 1 in active: matched by name for sharedRowIdNpi, while row_id 1 in reinstatements has a DIFFERENT name with the same NPI.
+        { LASTNAME: 'MATCHED', FIRSTNAME: 'ALICE', NPI: sharedRowIdNpi },
+        { BUSNAME: 'ORBIT MARKETING', NPI: activeOnlyNpi, EXCLDATE: '20240201' },
+        {
+          BUSNAME: 'FUTURE WAIVER CLINIC',
+          NPI: mixedNpi,
+          EXCLDATE: '20990101',
+          WAIVERDATE: '20261103',
+          WVRSTATE: 'WA',
+        },
+        // Two distinct rows sharing one exclusion_id and one NPI.
+        {
+          LASTNAME: 'DUPGROUP',
+          FIRSTNAME: 'MARIA',
+          NPI: multiRowNpi,
+          ADDRESS: '100 FIRST ST',
+          EXCLDATE: '20240301',
+        },
+        {
+          LASTNAME: 'DUPGROUP',
+          FIRSTNAME: 'MARIA',
+          NPI: multiRowNpi,
+          ADDRESS: '200 SECOND ST',
+          EXCLDATE: '20240301',
+        },
+        { LASTNAME: 'NAMEHIT', FIRSTNAME: 'CLAIRE', NPI: extraNpi, EXCLDATE: '20240401' },
+        { BUSNAME: 'OTHER ENTITY UNDER SAME NPI', NPI: extraNpi, EXCLDATE: '20240501' },
+      ],
+      [
+        // row_id 1 in reinstatements: different name from active row_id 1, same sharedRowIdNpi.
+        { BUSNAME: 'OTHER REINSTATED ENTITY', NPI: sharedRowIdNpi, EXCLDATE: '20210101' },
+        { BUSNAME: 'JS ATLANTIC DENTAL PC', NPI: reinOnlyNpi, EXCLDATE: '20220101' },
+        { BUSNAME: 'MIXED REINSTATED CLINIC', NPI: mixedNpi, EXCLDATE: '20200101' },
+      ],
+    );
+
+    const { results } = await screen([
+      // 0: Active-only NPI match under DBA name
+      { kind: 'entity', name: 'Option 1 Genetics', npi: activeOnlyNpi },
+      // 1: Reinstated-only NPI match under unrelated name
+      { kind: 'entity', name: 'Completely Unrelated Entity', npi: reinOnlyNpi },
+      // 2: Mixed active (future_effective + waiver) + reinstated NPI match under unrelated individual name
+      { kind: 'individual', first_name: 'Unrelated', last_name: 'Person', npi: mixedNpi },
+      // 3: Multi-row exclusion_id group queried under unrelated name -> both rows kept in npi_listings
+      { kind: 'entity', name: 'Unrelated DBA', npi: multiRowNpi },
+      // 4: Multi-row exclusion_id group queried under matching name -> both matched, npi_listings omitted
+      { kind: 'individual', first_name: 'Maria', last_name: 'Dupgroup', npi: multiRowNpi },
+      // 5: Name match + extra active NPI listing -> verifyCandidate appears once
+      { kind: 'individual', first_name: 'Claire', last_name: 'Namehit', npi: extraNpi },
+      // 6: Active row_id 1 matched by name, reinstatement row_id 1 under another name with same NPI
+      { kind: 'individual', first_name: 'Alice', last_name: 'Matched', npi: sharedRowIdNpi },
+      // 7: Short first name + active NPI under another name
+      { kind: 'individual', first_name: 'J', last_name: 'Unrelated', npi: activeOnlyNpi },
+      // 8: Refused party with a listed NPI still refuses without npi_listings
+      { kind: 'entity', name: '', npi: activeOnlyNpi },
+    ]);
+
+    const npiLead =
+      'The supplied NPI is on file for LEIE rows under another name. Review npi_listings.';
+    const verifyText =
+      'Verify candidates with SSN for individuals or EIN for entities in the OIG Online Searchable Database at https://exclusions.oig.hhs.gov/. Keep SSN and EIN out of tool calls.';
+
+    expect(results[0]).toMatchObject({
+      status: 'screened',
+      total: 0,
+      hits: [],
+      reinstated: [],
+      npi_listings: {
+        exclusions: [{ name: 'ORBIT MARKETING', npi: activeOnlyNpi }],
+        reinstated: [],
+      },
+    });
+    expect(
+      results[0]?.notice.startsWith(
+        `${npiLead} No active-list names matched the LEIE snapshot dated 2026-12-06.`,
+      ),
+    ).toBe(true);
+    expect(results[0]?.notice).toContain(verifyText);
+    expect(results[0]?.notice).not.toContain('No active-list candidates matched');
+
+    expect(results[1]).toMatchObject({
+      status: 'screened',
+      total: 0,
+      hits: [],
+      reinstated: [],
+      npi_listings: {
+        exclusions: [],
+        reinstated: [{ name: 'JS ATLANTIC DENTAL PC', npi: reinOnlyNpi }],
+      },
+    });
+    expect(
+      results[1]?.notice.startsWith(
+        `${npiLead} No active-list names matched the LEIE snapshot dated 2026-12-06.`,
+      ),
+    ).toBe(true);
+    expect(results[1]?.notice).not.toContain(verifyText);
+    expect(results[1]?.notice).toContain(
+      'Reinstatement dates and supplement months are shown separately.',
+    );
+
+    expect(results[2]).toMatchObject({
+      status: 'screened',
+      total: 0,
+      hits: [],
+      reinstated: [],
+      npi_listings: {
+        exclusions: [
+          {
+            name: 'FUTURE WAIVER CLINIC',
+            future_effective: true,
+            waiver: { date: '2026-11-03', state: 'WA' },
+          },
+        ],
+        reinstated: [{ name: 'MIXED REINSTATED CLINIC' }],
+      },
+    });
+    expect(results[2]?.notice.startsWith(`${npiLead} No active-list names matched`)).toBe(true);
+    expect(results[2]?.notice).toContain(verifyText);
+    expect(results[2]?.notice).toContain(
+      'Some candidates have an exclusion date later than today.',
+    );
+    expect(results[2]?.notice).toContain('The waiver fields reflect the published record.');
+    expect(results[2]?.notice).toContain(
+      'Reinstatement dates and supplement months are shown separately.',
+    );
+
+    expect(results[3]).toMatchObject({
+      status: 'screened',
+      total: 0,
+      npi_listings: {
+        exclusions: [
+          { name: 'MARIA DUPGROUP', npi: multiRowNpi },
+          { name: 'MARIA DUPGROUP', npi: multiRowNpi },
+        ],
+        reinstated: [],
+      },
+    });
+
+    expect(results[4]).toMatchObject({ status: 'screened', total: 2 });
+    expect('npi_listings' in (results[4] ?? {})).toBe(false);
+    expect(results[4]?.notice).not.toContain(npiLead);
+
+    expect(results[5]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'CLAIRE NAMEHIT' }],
+      npi_listings: {
+        exclusions: [{ name: 'OTHER ENTITY UNDER SAME NPI', npi: extraNpi }],
+        reinstated: [],
+      },
+    });
+    expect(
+      results[5]?.notice.startsWith(
+        `${npiLead} Active-list candidates matched the LEIE snapshot dated 2026-12-06.`,
+      ),
+    ).toBe(true);
+    expect(results[5]?.notice.split(verifyText)).toHaveLength(2);
+
+    expect(results[6]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'ALICE MATCHED' }],
+      reinstated: [],
+      npi_listings: {
+        exclusions: [],
+        reinstated: [{ name: 'OTHER REINSTATED ENTITY', npi: sharedRowIdNpi }],
+      },
+    });
+    expect(results[6]?.notice).toContain(
+      'Reinstatement dates and supplement months are shown separately.',
+    );
+
+    expect(results[7]).toMatchObject({
+      status: 'screened',
+      total: 0,
+      npi_listings: {
+        exclusions: [{ name: 'ORBIT MARKETING', npi: activeOnlyNpi }],
+        reinstated: [],
+      },
+    });
+    expect(results[7]?.notice.startsWith(`${npiLead} No active-list names matched`)).toBe(true);
+    expect(
+      results[7]?.notice.endsWith(
+        'This entry gives only initials for the first name, so rows published with a full first name cannot match. Resubmit with the whole name, or look up the NPI with oig_screen_identifier.',
+      ),
+    ).toBe(true);
+    expect(results[8]).toMatchObject({ status: 'refused', reason: 'missing_name' });
+    expect('npi_listings' in (results[8] ?? {})).toBe(false);
+  });
+
+  it('deduplicates npi_listings across all pages and preserves them on later, past-end, and prefix pages', async () => {
+    const page2OnlyNpi = '1000000004';
+    const page2PlusOtherNpi = '1000000012';
+    const fuzzyRows = Array.from({ length: 12 }, (_, idx) => ({
+      LASTNAME: 'SYNTHFUZZ',
+      FIRSTNAME: 'ROBOT',
+      EXCLDATE: `202501${String(12 - idx).padStart(2, '0')}`,
+      ADDRESS: `Row ${idx}`,
+      ...(idx === 10 && { NPI: page2OnlyNpi }),
+      ...(idx === 11 && { NPI: page2PlusOtherNpi }),
+    }));
+    await publish([
+      ...fuzzyRows,
+      {
+        BUSNAME: 'UNRELATED NPI ENTITY',
+        NPI: page2PlusOtherNpi,
+        EXCLDATE: '20990101',
+        WAIVERDATE: '20261103',
+        WVRSTATE: 'WA',
+      },
+    ]);
+
+    const queryBase = { kind: 'individual' as const, last_name: 'Synthfuz', first_name: 'Robot' };
+    const { results } = await screen([
+      // Page 1, 2, past-end for page2OnlyNpi -> matched on page 2, never leaked into npi_listings
+      { ...queryBase, npi: page2OnlyNpi, offset: 0 },
+      { ...queryBase, npi: page2OnlyNpi, offset: 10 },
+      { ...queryBase, npi: page2OnlyNpi, offset: 20 },
+      // Page 1, 2, past-end for page2PlusOtherNpi -> only unrelated row appears on every page
+      { ...queryBase, npi: page2PlusOtherNpi, offset: 0 },
+      { ...queryBase, npi: page2PlusOtherNpi, offset: 10 },
+      { ...queryBase, npi: page2PlusOtherNpi, offset: 20 },
+    ]);
+
+    for (const idx of [0, 1, 2]) {
+      expect(results[idx]).toMatchObject({ status: 'screened', total: 12 });
+      expect('npi_listings' in (results[idx] ?? {})).toBe(false);
+    }
+    const verifyText =
+      'Verify candidates with SSN for individuals or EIN for entities in the OIG Online Searchable Database at https://exclusions.oig.hhs.gov/. Keep SSN and EIN out of tool calls.';
+    for (const idx of [3, 4, 5]) {
+      expect(results[idx]).toMatchObject({
+        status: 'screened',
+        total: 12,
+        npi_listings: {
+          exclusions: [{ name: 'UNRELATED NPI ENTITY', npi: page2PlusOtherNpi }],
+          reinstated: [],
+        },
+      });
+      expect(results[idx]?.notice).toContain(
+        'The supplied NPI is on file for LEIE rows under another name. Review npi_listings. Active-list candidates matched',
+      );
+      expect(results[idx]?.notice.split(verifyText)).toHaveLength(2);
+      expect(results[idx]?.notice).toContain(
+        'Some candidates have an exclusion date later than today.',
+      );
+      expect(results[idx]?.notice).toContain('The waiver fields reflect the published record.');
+    }
+    expect(results[3]?.notice).toContain('Resubmit this party with offset 10 to continue.');
+    expect(results[5]?.notice).toContain('There are no further candidates at this offset.');
+
+    // Prefix mode in full-detail also populates npi_listings for unmatched rows
+    config.redactPii = false;
+    await closeServingMirror();
+    await publish([
+      ...fuzzyRows,
+      { BUSNAME: 'UNRELATED NPI ENTITY', NPI: page2PlusOtherNpi, EXCLDATE: '20240101' },
+    ]);
+    const prefixResult = await screen([
+      { kind: 'individual', last_name: 'Synth', match_mode: 'prefix', npi: page2PlusOtherNpi },
+    ]);
+    expect(prefixResult.results[0]).toMatchObject({
+      status: 'screened',
+      total: 12,
+      prefix_capped: true,
+      npi_listings: {
+        exclusions: [{ name: 'UNRELATED NPI ENTITY', npi: page2PlusOtherNpi }],
+        reinstated: [],
+      },
+    });
+  });
+
+  it.each([true, false])(
+    'enforces PII redaction on npi_listings (redacted=%s)',
+    async (redactPii) => {
+      config.redactPii = redactPii;
+      const targetNpi = '1000000004';
+      await publish(
+        [
+          {
+            ...person,
+            NPI: targetNpi,
+            LASTNAME: 'HIDDENACTIVE',
+            FIRSTNAME: 'JANE',
+          },
+          {
+            BUSNAME: 'VISIBLE ENTITY CITY LLC',
+            NPI: targetNpi,
+            CITY: 'PORTLAND',
+            STATE: 'OR',
+            ADDRESS: '500 ENTITY AVE',
+            ZIP: '97201',
+          },
+        ],
+        [
+          {
+            ...person,
+            NPI: targetNpi,
+            LASTNAME: 'HIDDENREIN',
+            FIRSTNAME: 'JANE',
+          },
+        ],
+      );
+      if (redactPii) {
+        await closeServingMirror();
+        const db = await openSqlite(join(config.mirrorDir, 'redacted.sqlite'));
+        try {
+          db.statement(
+            'UPDATE active SET dob = ?, address = ?, city = ?, zip = ? WHERE last_name = ?',
+          ).run('1980-03-12', address, 'SYNTH CITY', '07001', 'HIDDENACTIVE');
+          db.statement(
+            'UPDATE reinstatements SET dob = ?, address = ?, city = ?, zip = ? WHERE last_name = ?',
+          ).run('1980-03-12', address, 'SYNTH CITY', '07001', 'HIDDENREIN');
+        } finally {
+          db.close();
+        }
+      }
+
+      const { results } = await screen([
+        { kind: 'entity', name: 'Completely Different Name', npi: targetNpi },
+      ]);
+      const entry = results[0];
+      expect(entry).toMatchObject({
+        status: 'screened',
+        total: 0,
+        npi_listings: {
+          exclusions: [
+            {
+              name: 'VISIBLE ENTITY CITY LLC',
+              npi: targetNpi,
+              city: 'PORTLAND',
+              ...(!redactPii && { address: '500 ENTITY AVE', zip: '97201' }),
+            },
+            {
+              name: 'JANE TEST HIDDENACTIVE',
+              npi: targetNpi,
+              ...(!redactPii && { dob: '1980-03-12', address, city: 'SYNTH CITY', zip: '07001' }),
+            },
+          ],
+          reinstated: [
+            {
+              name: 'JANE TEST HIDDENREIN',
+              npi: targetNpi,
+              ...(!redactPii && { dob: '1980-03-12', address, city: 'SYNTH CITY', zip: '07001' }),
+            },
+          ],
+        },
+      });
+      if (redactPii) {
+        const serialized = JSON.stringify(entry);
+        for (const secret of [
+          '1980-03-12',
+          address,
+          'SYNTH CITY',
+          '07001',
+          '500 ENTITY AVE',
+          '97201',
+        ]) {
+          expect(serialized).not.toContain(secret);
+        }
+      }
+    },
+  );
 });
 
 it.each([true, false])(

@@ -16,7 +16,7 @@ const location = {
     .string()
     .optional()
     .describe(
-      '10-digit NPI with a valid CMS check digit. Use oig_screen_identifier for exact lookup.',
+      '10-digit NPI with a valid CMS check digit to corroborate name matches and surface active or reinstated LEIE rows listed under another name in npi_listings. Use oig_screen_identifier for exact lookup without a name.',
     ),
   match_mode: z
     .enum(['standard', 'prefix'])
@@ -42,11 +42,18 @@ const unexpectedPartyFields = 'Supply only the documented fields for this party.
 const individual = z
   .strictObject({
     kind: z.literal('individual').describe('An individual clinician, employee, or other person.'),
-    last_name: z.string().optional().describe('Whole last name at exclusion.'),
+    last_name: z
+      .string()
+      .optional()
+      .describe(
+        'Whole last name at exclusion. In standard mode, a single initial cannot match rows published with a full last name.',
+      ),
     first_name: z
       .string()
       .optional()
-      .describe('First name at exclusion, which may include additional given names.'),
+      .describe(
+        'First name at exclusion, which may include additional given names. In standard mode, initials only cannot match rows published with a full first name.',
+      ),
     middle_name: z.string().optional().describe('Middle name to corroborate.'),
     birth_year: z.number().optional().describe('Four-digit birth year to corroborate.'),
     ...location,
@@ -88,7 +95,7 @@ const hit = screeningRecords.active
               .number()
               .optional()
               .describe(
-                'Given-name similarity. given_name_split uses the lower component score for full names. An agreeing middle initial or first_name_leading uses only the leading first-name score. first_name_from_middle scores against MIDNAME.',
+                'Given-name similarity. given_name_split uses the lower component score for full names, the leading first-name score for an agreeing middle initial, or the MIDNAME score when a leading initial agrees with a full FIRSTNAME. first_name_leading uses the leading first-name score. first_name_from_middle scores against MIDNAME.',
               ),
             name: z.number().optional().describe('Whole-name similarity for a business.'),
           })
@@ -97,7 +104,7 @@ const hit = screeningRecords.active
         fields_matched: z
           .array(z.string())
           .describe(
-            'Name fields or tokens that produced the candidate. given_name_split compares the supplied given names with FIRSTNAME and MIDNAME, allowing a middle initial on either side. first_name_leading matches the leading given name when normalized MIDNAME is empty. first_name_from_middle marks a MIDNAME match when FIRSTNAME is an initial. first_name_part marks an exact multi-character token in a multi-word FIRSTNAME with a qualifying surname in standard active screening. name_truncated marks a business name that fills OIG’s 30-character field and begins the supplied name, including equivalent spellings of legal designations.',
+            'Name fields or tokens that produced the candidate. given_name_split compares the supplied given names with FIRSTNAME and MIDNAME, allowing a middle initial on either side or a leading initial agreeing with a full FIRSTNAME when both middle names are multi-character. first_name_leading matches the leading given name when normalized MIDNAME is empty. first_name_from_middle marks a multi-character MIDNAME match, ranked after other fuzzy candidates when FIRSTNAME is a full name. first_name_part marks an exact multi-character token in a multi-word FIRSTNAME with a qualifying surname in standard active screening. name_truncated marks a business name that fills OIG’s 30-character field and begins the supplied name, including equivalent spellings of legal designations.',
           ),
         corroboration,
       })
@@ -112,7 +119,7 @@ const resultFields = {
 
 export const screenNameTool = tool('oig_screen_name', {
   description:
-    'Screen the first 25 roster entries by individual or business name and resubmit any deferred entries unchanged. Use next_offset as the party offset to continue reviewing non-strict candidates. Review match evidence and separate reinstatements, then verify candidates with OIG.',
+    'Screen the first 25 roster entries by individual or business name and resubmit any deferred entries unchanged. Use next_offset as the party offset to continue reviewing non-strict candidates. Review match evidence, separate reinstatements, and any npi_listings for supplied NPIs listed under another name, then verify candidates with OIG.',
   annotations: localRead,
   input: privateInput(
     {
@@ -156,7 +163,9 @@ export const screenNameTool = tool('oig_screen_name', {
                 total: z
                   .number()
                   .int()
-                  .describe('Matching active rows before capping fuzzy or prefix matches.'),
+                  .describe(
+                    'Matching active name candidates before capping fuzzy or prefix matches; excludes rows returned only in npi_listings.',
+                  ),
                 hits: z.array(hit).describe('Active candidates, strongest first.'),
                 fuzzy_capped: z.boolean().describe('More fuzzy candidates follow this page.'),
                 prefix_capped: z
@@ -177,6 +186,23 @@ export const screenNameTool = tool('oig_screen_name', {
                       .describe('One strict reinstatement match with corroboration.'),
                   )
                   .describe('Strict matches in retained reinstatement supplements.'),
+                npi_listings: z
+                  .object({
+                    exclusions: z
+                      .array(screeningRecords.active)
+                      .describe(
+                        'Active LEIE rows listed under the supplied NPI that did not match the name.',
+                      ),
+                    reinstated: z
+                      .array(screeningRecords.reinstated)
+                      .describe(
+                        'Retained reinstatement rows listed under the supplied NPI that did not match the name.',
+                      ),
+                  })
+                  .optional()
+                  .describe(
+                    'Active and reinstated LEIE rows listed under the supplied NPI under another name, omitted when empty.',
+                  ),
               })
               .describe('Completed name screen.'),
           ])

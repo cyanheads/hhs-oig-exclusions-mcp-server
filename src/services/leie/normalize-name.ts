@@ -3,6 +3,18 @@
  * @module services/leie/normalize-name
  */
 
+const courtesyTitles = new Set([
+  'DR',
+  'MR',
+  'MRS',
+  'MS',
+  'MISS',
+  'PROF',
+  'REV',
+  'FR',
+  'SR',
+  'SISTER',
+]);
 const suffixes = new Set(['JR', 'SR', 'II', 'III', 'IV']);
 const abbreviatedDesignations = new Set(['PC', 'PA', 'LLC', 'LLP', 'PLLC', 'LP']);
 const designations = new Set([
@@ -53,6 +65,27 @@ function nameTokens(value: string): string {
 function stripGenerationalSuffixes(tokens: string[]): string[] {
   while (suffixes.has(tokens.at(-1) ?? '')) tokens.pop();
   return tokens;
+}
+
+function givenNameTokens(value: string): string[] {
+  const raw = nameTokens(value);
+  if (!raw) return [];
+  const tokens = raw.split(' ');
+  let start = 0;
+  if (tokens.length > 1) {
+    while (start < tokens.length && courtesyTitles.has(tokens[start] ?? '')) start++;
+  }
+  return stripGenerationalSuffixes(tokens.slice(start));
+}
+
+/** Join normalized space-separated single ASCII letters into one token for exact comparison. */
+export function joinedInitials(value: string): string {
+  const tokens = value.split(' ');
+  if (tokens.length < 2) return value;
+  for (const token of tokens) {
+    if (token.length !== 1 || token < 'A' || token > 'Z') return value;
+  }
+  return tokens.join('');
 }
 
 function entityNameStart(tokens: readonly string[], end: number): number {
@@ -256,15 +289,16 @@ export function normalizeName(value: string, field: keyof typeof widths): string
   if (field === 'entity') {
     return normalizedEntity(value, false).slice(0, widths.entity).trimEnd();
   }
-  return stripGenerationalSuffixes(nameTokens(value).split(' '))
-    .join(' ')
-    .slice(0, widths[field])
-    .trimEnd();
+  const tokens =
+    field === 'first'
+      ? givenNameTokens(value)
+      : stripGenerationalSuffixes(nameTokens(value).split(' '));
+  return tokens.join(' ').slice(0, widths[field]).trimEnd();
 }
 
 /** Apply FIRSTNAME and MIDNAME widths after splitting a caller's combined given names. */
 export function splitGivenName(value: string): { first: string; middle: string } | undefined {
-  const [first, ...middle] = stripGenerationalSuffixes(nameTokens(value).split(' '));
+  const [first, ...middle] = givenNameTokens(value);
   if (!first || !middle.length) return undefined;
   return {
     first: first.slice(0, widths.first),

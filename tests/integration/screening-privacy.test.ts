@@ -99,7 +99,10 @@ it.each([
       method: 'tools/call',
       params: {
         name: 'oig_screen_name',
-        arguments: { parties: [{ kind: 'individual', [invalidKey]: invalidValue }] },
+        arguments: {
+          parties: [{ kind: 'individual', [invalidKey]: invalidValue }],
+          npi_listings: [{ name: validSurname }],
+        },
       },
     });
     expect(await receive(3)).toMatchObject({ result: { isError: true } });

@@ -11,6 +11,7 @@ import {
   entityNameTokens,
   entityQueryPrefixVariants,
   entityVariantKey,
+  joinedInitials,
   normalizeName,
   splitGivenName,
 } from './normalize-name.js';
@@ -53,6 +54,7 @@ type Similarity = { last: number; first: number } | { name: number };
 type Candidate = {
   row: NameRow;
   fields: string[];
+  demoted?: boolean;
 } & ({ mode: 'strict' | 'fuzzy'; similarity: Similarity } | { mode: 'prefix' });
 type Corroboration = 'match' | 'mismatch' | 'not_on_file' | 'not_supplied';
 
@@ -176,6 +178,10 @@ function isInitial(value: string): boolean {
   return value.length === 1 && value >= 'A' && value <= 'Z';
 }
 
+function hasMultiCharToken(value: string): boolean {
+  return value.split(' ').some((token) => token.length > 1);
+}
+
 function agreeingInitial(query: string, source: string): boolean {
   return query[0] === source[0] && (isInitial(query) || isInitial(source));
 }
@@ -222,6 +228,9 @@ function individualCandidates(
     return candidates;
   }
 
+  const queryFirstJoined = joinedInitials(queryFirst);
+  const queryFirstMultiChar = hasMultiCharToken(queryFirst);
+  const splitMiddleMultiChar = split ? hasMultiCharToken(split.middle) : false;
   const queryVariants = queryLast.includes(' ')
     ? [queryLast, ...queryLast.split(' ')]
     : [queryLast];
@@ -231,21 +240,33 @@ function individualCandidates(
     if (surname.score < threshold) continue;
     for (const [first, rows] of firstNames) {
       if (!first) continue;
+      const firstExact = queryFirst === first || queryFirstJoined === joinedInitials(first);
+      const initialFirst = isInitial(first);
       const initial = first.length === 1 && queryFirst.length > 1 && queryFirst.startsWith(first);
       const part =
         queryFirst.length > 1 && first.includes(' ') && first.split(' ').includes(queryFirst);
       const firstField = part ? 'first_name_part' : initial ? 'first_initial' : 'first_name';
-      const firstScore = part
-        ? 1
-        : initial
-          ? jaroWinkler(queryFirst, first)
-          : fieldScore(queryFirst, first);
-      const mode = queryLast === last && queryFirst === first ? 'strict' : 'fuzzy';
+      const firstScore =
+        firstExact || part
+          ? 1
+          : initial
+            ? jaroWinkler(queryFirst, first)
+            : fieldScore(queryFirst, first);
+      const mode = queryLast === last && firstExact ? 'strict' : 'fuzzy';
       const baseline = initial || firstScore >= threshold;
       const splitFirstScore = split ? fieldScore(split.first, first) : 0;
-      const canSplit = split && splitFirstScore >= threshold;
-      const matchFromMiddle = queryFirst.length > 1 && isInitial(first);
-      if (mode === 'strict' || (!canSplit && !matchFromMiddle)) {
+      const canSplit = Boolean(split && splitFirstScore >= threshold);
+      const canInitialSplit = Boolean(
+        split &&
+          isInitial(split.first) &&
+          !initialFirst &&
+          first.startsWith(split.first) &&
+          splitMiddleMultiChar,
+      );
+      const matchFromMiddle = initialFirst
+        ? queryFirst.length > 1
+        : queryFirstMultiChar && !baseline;
+      if (mode === 'strict' || (!canSplit && !canInitialSplit && !matchFromMiddle)) {
         if (!baseline) continue;
         const similarity = { last: surname.score, first: firstScore };
         const fields = [surname.field, firstField];
@@ -254,9 +275,11 @@ function individualCandidates(
       }
       for (const row of rows) {
         const middle = normalizeName(row.middle_name ?? '', 'middle');
+        const middleMultiChar = hasMultiCharToken(middle);
         let score = firstScore;
         let field = firstField;
-        if (canSplit) {
+        let demoted = false;
+        if (canSplit && split) {
           if (middle) {
             const splitScore = agreeingInitial(split.middle, middle)
               ? splitFirstScore
@@ -265,16 +288,27 @@ function individualCandidates(
               score = splitScore;
               field = 'given_name_split';
             }
-          } else if (!baseline) {
+          } else if (!initial && splitFirstScore > score) {
             score = splitFirstScore;
             field = 'first_name_leading';
           }
+        } else if (canInitialSplit && split && middleMultiChar) {
+          const splitScore = fieldScore(split.middle, middle);
+          if (splitScore >= threshold && splitScore > score) {
+            score = splitScore;
+            field = 'given_name_split';
+          }
         }
-        const middleScore =
-          matchFromMiddle && middle.length > 1 ? fieldScore(queryFirst, middle) : 0;
-        if (middleScore >= threshold && middleScore > score) {
-          score = middleScore;
-          field = 'first_name_from_middle';
+        if (
+          matchFromMiddle &&
+          (initialFirst ? middle.length > 1 : middleMultiChar && !initial && score < threshold)
+        ) {
+          const middleScore = fieldScore(queryFirst, middle);
+          if (middleScore >= threshold && middleScore > score) {
+            score = middleScore;
+            field = 'first_name_from_middle';
+            demoted = !initialFirst;
+          }
         }
         if (!initial && score < threshold) continue;
         candidates.push({
@@ -282,11 +316,26 @@ function individualCandidates(
           mode,
           similarity: { last: surname.score, first: score },
           fields: [surname.field, field],
+          ...(demoted && { demoted: true }),
         });
       }
     }
   }
   return candidates;
+}
+
+function individualReinstatements(index: Index, queryLast: string, queryFirst: string): NameRow[] {
+  if (!queryLast || !queryFirst) return [];
+  const firstNames = index.individuals.get(queryLast);
+  if (!firstNames) return [];
+  const queryFirstJoined = joinedInitials(queryFirst);
+  const rows: NameRow[] = [];
+  for (const [first, entries] of firstNames) {
+    if (first === queryFirst || joinedInitials(first) === queryFirstJoined) {
+      rows.push(...entries);
+    }
+  }
+  return rows;
 }
 
 type EntityKeys = { whole: string; prefix: string; prefixVariants: string[] };
@@ -342,6 +391,7 @@ function similarityRank(candidate: Candidate): number {
 function compareActive(left: Candidate, right: Candidate): number {
   return (
     Number(right.mode === 'strict') - Number(left.mode === 'strict') ||
+    Number(Boolean(left.demoted)) - Number(Boolean(right.demoted)) ||
     Number(right.fields[0] === 'name_tokens') - Number(left.fields[0] === 'name_tokens') ||
     similarityRank(right) - similarityRank(left) ||
     right.row.exclusion_date.localeCompare(left.row.exclusion_date) ||
@@ -390,6 +440,45 @@ function evidence(candidate: Candidate, query: NameParty, row: ActiveRow) {
   };
 }
 
+function unmatchedNpiListings(
+  snapshot: SnapshotReader,
+  npi: string,
+  candidates: readonly Candidate[],
+  reinstatementRows: readonly NameRow[],
+  piiRedacted: boolean,
+  today: string,
+) {
+  const npiRows = snapshot.byIdentifier('npi', npi);
+  if (npiRows.active.length === 0 && npiRows.reinstatements.length === 0) return;
+  const matchedActiveRowIds = new Set(candidates.map(({ row }) => row.row_id));
+  const matchedReinstatementRowIds = new Set(reinstatementRows.map(({ row_id }) => row_id));
+  const exclusions = npiRows.active
+    .filter((row) => !matchedActiveRowIds.has(row.row_id))
+    .map((row) => projectActive(row, piiRedacted, today));
+  const unmatchedReinstatements = npiRows.reinstatements.filter(
+    (row) => !matchedReinstatementRowIds.has(row.row_id),
+  );
+  const reinstated = projectReinstatements(snapshot, unmatchedReinstatements, piiRedacted);
+  return exclusions.length > 0 || reinstated.length > 0 ? { exclusions, reinstated } : undefined;
+}
+
+function shortNameNotice(query: NameParty): string {
+  if (query.kind !== 'individual' || query.match_mode === 'prefix') return '';
+  const firstTokens = query.first_name ? query.first_name.split(' ') : [];
+  const firstShort = firstTokens.length > 0 && firstTokens.every(isInitial);
+  const lastShort = isInitial(query.last_name ?? '');
+  if (firstShort && lastShort) {
+    return ' This entry gives only initials for the first and last names, so rows published with full names cannot match. Resubmit with the whole name, or look up the NPI with oig_screen_identifier.';
+  }
+  if (firstShort) {
+    return ' This entry gives only initials for the first name, so rows published with a full first name cannot match. Resubmit with the whole name, or look up the NPI with oig_screen_identifier.';
+  }
+  if (lastShort) {
+    return ' This entry gives only an initial for the last name, so rows published with a full last name cannot match. Resubmit with the whole name, or look up the NPI with oig_screen_identifier.';
+  }
+  return '';
+}
+
 /** Screen the first 25 individually validated parties and return the rest for resubmission. */
 export function screenName(
   snapshot: SnapshotReader,
@@ -424,10 +513,11 @@ export function screenName(
           ? splitGivenName(party.first_name)
           : undefined,
       );
-      reinstatementRows =
-        query.last_name && query.first_name
-          ? (names.reinstatements.individuals.get(query.last_name)?.get(query.first_name) ?? [])
-          : [];
+      reinstatementRows = individualReinstatements(
+        names.reinstatements,
+        query.last_name ?? '',
+        query.first_name ?? '',
+      );
     }
     candidates.sort(compareActive);
 
@@ -454,12 +544,13 @@ export function screenName(
       piiRedacted,
       (row) => ({ corroboration: corroboration(query, row) }),
     );
-    const notice = screeningNotice(
-      snapshot.metadata.list_as_of,
-      hits,
-      reinstated,
-      candidates.length,
-    );
+    const npiListings = query.npi
+      ? unmatchedNpiListings(snapshot, query.npi, candidates, reinstatementRows, piiRedacted, today)
+      : undefined;
+    const notice = screeningNotice(snapshot.metadata.list_as_of, hits, reinstated, {
+      activeTotal: candidates.length,
+      ...(npiListings && { npiListings }),
+    });
     const continuation =
       nextOffset !== null
         ? ` More ${prefix ? 'prefix' : 'fuzzy'} candidates matched. Resubmit this party with offset ${nextOffset} to continue.`
@@ -476,7 +567,8 @@ export function screenName(
       ...(prefix && { prefix_capped: nextOffset !== null }),
       next_offset: nextOffset,
       reinstated,
-      notice: notice + continuation,
+      ...(npiListings && { npi_listings: npiListings }),
+      notice: notice + continuation + shortNameNotice(query),
     };
   });
   return {

@@ -31,6 +31,7 @@ sanitization.setSensitiveFields([
   'hits',
   'reinstated',
   'reinstatements',
+  'npi_listings',
   'last_name',
   'first_name',
   'middle_name',

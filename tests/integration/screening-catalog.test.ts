@@ -76,7 +76,9 @@ it('emits locally resolvable schema references in both screening tools', async (
         return value;
       });
 
-      expect(references.filter((ref) => ref === '#/$defs/exclusionAuthority')).toHaveLength(2);
+      expect(references.filter((ref) => ref === '#/$defs/exclusionAuthority')).toHaveLength(
+        name === 'oig_screen_name' ? 4 : 2,
+      );
       expect(output?.$defs?.exclusionAuthority).toMatchObject({
         properties: { code: { type: 'string' }, source_url: { type: 'string' } },
       });

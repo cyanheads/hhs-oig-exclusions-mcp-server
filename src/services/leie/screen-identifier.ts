@@ -53,7 +53,12 @@ export function screenIdentifier(
       : reinstated.length
         ? ('reinstated' as const)
         : ('not_found' as const);
-    const notice = screeningNotice(snapshot.metadata.list_as_of, exclusions, reinstated);
+    const notice = screeningNotice(
+      snapshot.metadata.list_as_of,
+      exclusions,
+      reinstated,
+      type === 'npi' || type === 'upin' ? { identifierType: type } : undefined,
+    );
     const guidance =
       status === 'not_found' && type === 'exclusion_id'
         ? `Rescreen the name with oig_screen_name. A profile correction or an expired reinstatement supplement can make a held ID disappear. ${notice}`
