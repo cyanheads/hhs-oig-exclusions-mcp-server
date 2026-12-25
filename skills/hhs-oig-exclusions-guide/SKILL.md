@@ -4,7 +4,7 @@ description: Use the oig_* tools to screen a roster against the HHS OIG LEIE, re
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.2"
+  version: "1.3"
 ---
 
 ## Scope
@@ -13,7 +13,7 @@ Use the keyless LEIE mirror for HHS Office of Inspector General exclusion screen
 
 ## Identifiers
 
-- **NPI and UPIN** come from a trusted roster or a returned active or reinstatement row. Keep them as strings. Many LEIE rows lack these identifiers, so an exact lookup with no match still warrants a name screen.
+- **NPI and UPIN** come from a trusted roster or a returned active or reinstatement row. Keep them as strings. Many LEIE rows lack these identifiers, so an exact lookup with no active match still warrants a name screen.
 - **`exclusion_id`** comes from a returned active or reinstatement row. Look it up with `oig_screen_identifier`. Review every row it resolves to. If a held ID stops resolving after a correction or supplement expiry, rescreen the name.
 - **`snapshot_id`** comes from a dataset result and identifies the mirror edition used for that call. Keep it with your evidence and use the preceding page's ID to continue discovery.
 
@@ -28,14 +28,14 @@ Use the keyless LEIE mirror for HHS Office of Inspector General exclusion screen
 
 ### Screen and reconcile a roster
 
-1. Use `oig_screen_name` for whole first and last names or whole business names. Submit aliases, nicknames, and former names as separate entries. Use `oig_screen_identifier` for exact lookups. Individual prefix search requires a trusted full-detail installation. On a redacted mirror, recover from a partial name with the whole name or a supported identifier.
+1. Use `oig_screen_name` for whole first and last names or whole business names. Submit aliases, nicknames, and former names as separate entries. If you supplied an `npi` and the response includes `npi_listings`, review those rows listed under another name alongside `hits` and `reinstated`. Use `oig_screen_identifier` for exact lookups. Individual prefix search requires a trusted full-detail installation. On a redacted mirror, recover from a partial name with the whole name or a supported identifier.
 2. Resubmit each screening tool's `deferred` array unchanged until it is empty. Preserve `index` across calls and resolve or report every refused name and invalid identifier as unscreened.
 3. For each name with a non-null `next_offset`, resubmit the original party with its roster index and the returned offset. Strict active hits appear on the first page. Later pages continue the fuzzy or prefix candidates, while reinstatement evidence is returned independently. Compare each page's `snapshot_id` with the first page's ID. Restart that party at offset zero if the edition changes. If combining batches into a single-edition report, check the edition of every batch.
 4. Report the coverage dates, completed and unresolved screens, and the candidates needing verification. Keep match evidence, active listing, reinstatement, and verified identity distinct.
 
 ### Monitor monthly additions and reinstatements
 
-1. Get the retained `addition_months` from `oig_list_reference` → `mirror_status`. Use a listed month with `oig_search_exclusions` to find currently active rows unambiguously attributed to that month. Use effective-date filters when the question is when exclusions took effect. A retained supplement can contain records outside the current active results.
+1. Get the retained `addition_months` from `oig_list_reference` → `mirror_status`. Use a listed month with `oig_search_exclusions` to find currently active rows unambiguously attributed to that month. Use effective-date filters when the question is when exclusions took effect. Totals for `added_in` and `group_by: ["added_in"]` omit rows since reinstated, removed, or corrected (a corrected row can remain active under updated fields); check `mirror_status.addition_months` for each month's published row count.
 2. For reinstatements published in the same month, check `mirror_status.supplement_months` independently and pass a retained `supplement_month` to `oig_search_reinstatements`. To answer when reinstatements took effect, use `reinstated_from` and `reinstated_through`. Cite the source supplement and effective date for each row.
 3. Resolve category labels and exclusion codes with `oig_list_reference` before filtering. Pass `dataset: "reinstatements"` for the retained vocabulary. Use `category_query` when you know only part of a label. Treat `addition_month_unavailable` and `supplement_month_unavailable` as missing coverage for their respective files. A covered month can have zero matches, and an active row can lack month attribution.
 4. Continue with the same filters, the preceding page's `snapshot_id`, and `next_offset` until the offset is null. On `snapshot_changed`, discard partial results and restart at offset zero without the old ID. In redacted mode, browse pages show entities only. Use `individuals_total` and the result notice to distinguish withheld individuals from zero matches.
