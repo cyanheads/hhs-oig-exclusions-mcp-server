@@ -84,6 +84,9 @@ it('attributes distinct additions and preserves conjunctive, pinned, redacted pa
     individuals_total: 1,
     next_offset: 1,
     exclusions: [{ name: firstEntity.BUSNAME, exclusion_date: '2026-11-01', added_in: october }],
+    notice: expect.stringContaining(
+      `OIG's ${october} file lists 8 additions in all. Totals here count only active rows that still match an entry in that file. Rows since reinstated, removed, or corrected are not counted.`,
+    ),
   });
   const snapshotId = original.metadata?.snapshot_id;
   equalWire(first);
@@ -97,6 +100,7 @@ it('attributes distinct additions and preserves conjunctive, pinned, redacted pa
     has_more: false,
     next_offset: null,
     exclusions: [{ name: secondEntity.BUSNAME, added_in: october }],
+    notice: expect.stringContaining(`OIG's ${october} file lists 8 additions in all.`),
   });
   equalWire(second);
   const exhausted = await runToolContract(searchExclusionsTool, {
@@ -109,21 +113,31 @@ it('attributes distinct additions and preserves conjunctive, pinned, redacted pa
     limit: 100,
     entities_total: 2,
     exclusions: [],
-    notice: expect.stringContaining('offset 2 is past'),
+    notice: expect.stringMatching(
+      /^This page is empty because offset 2 is past.*OIG's 2026-10 file lists 8 additions in all\./,
+    ),
   });
   equalWire(exhausted);
   const individual = await runToolContract(searchExclusionsTool, {
     added_in: october,
     kind: 'individual',
   });
-  expect(individual.structuredContent).toMatchObject({ individuals_total: 1, exclusions: [] });
+  expect(individual.structuredContent).toMatchObject({
+    individuals_total: 1,
+    exclusions: [],
+    notice: expect.stringMatching(
+      /^This page is empty because all 1 matching rows are individuals\..*OIG's 2026-10 file lists 8 additions in all\./,
+    ),
+  });
   equalWire(individual);
   const empty = await runToolContract(searchExclusionsTool, { added_in: november });
   expect(empty.structuredContent).toMatchObject({
     entities_total: 0,
     individuals_total: 0,
     exclusions: [],
-    notice: expect.stringContaining('added_in'),
+    notice: expect.stringMatching(
+      /^This page is empty because no active row matches every supplied filter \(added_in\)\..*OIG's 2026-11 file lists 1 addition in all\. Totals here count only active rows that still match an entry in that file\. Rows since reinstated, removed, or corrected are not counted\./,
+    ),
   });
   equalWire(empty);
   const ref = await runToolContract(listReferenceTool, { topic: 'mirror_status' });
@@ -269,4 +283,16 @@ it('upgrades a populated v1 file and reattributes on 304, retry, expiry, and rol
     exclusions: [{ name: firstEntity.BUSNAME }, { name: secondEntity.BUSNAME }],
   });
   expect(JSON.stringify(all.structuredContent)).not.toContain('"added_in"');
+  const allNotice = searchExclusionsTool.output.parse(all.structuredContent).notice;
+  expect(allNotice).not.toContain('file lists');
+  expect(allNotice).not.toContain('Groups by added_in');
+  const zeroPublished = await runToolContract(searchExclusionsTool, { added_in: november });
+  expect(zeroPublished.structuredContent).toMatchObject({
+    entities_total: 0,
+    individuals_total: 0,
+    notice: expect.stringMatching(
+      /^This page is empty because no active row matches every supplied filter \(added_in\)\..*OIG's 2026-11 file lists 0 additions in all\./,
+    ),
+  });
+  equalWire(zeroPublished);
 });

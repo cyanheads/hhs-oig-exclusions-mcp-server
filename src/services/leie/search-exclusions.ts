@@ -62,10 +62,11 @@ export function searchExclusions(
     });
   }
 
-  if (
-    input.added_in !== undefined &&
-    !snapshot.additions.some(({ month }) => month === input.added_in)
-  ) {
+  const additionMonth =
+    input.added_in === undefined
+      ? undefined
+      : snapshot.additions.find(({ month }) => month === input.added_in);
+  if (input.added_in !== undefined && additionMonth === undefined) {
     throw validationError(
       'The requested action month is outside this snapshot’s addition coverage.',
       {
@@ -125,6 +126,16 @@ export function searchExclusions(
   messages.push(
     `Use oig_screen_name or oig_screen_identifier for screening. ${verifyCandidate} The LEIE omits CMS exclusions outside this OIG feed. See ${faqUrl}.`,
   );
+  if (additionMonth !== undefined) {
+    const label = additionMonth.row_count === 1 ? 'addition' : 'additions';
+    messages.push(
+      `OIG's ${additionMonth.month} file lists ${additionMonth.row_count} ${label} in all. Totals here count only active rows that still match an entry in that file. Rows since reinstated, removed, or corrected are not counted.`,
+    );
+  } else if (input.group_by?.includes('added_in')) {
+    messages.push(
+      "Groups by added_in count only active rows that still match a month's file. See addition_months in oig_list_reference topic mirror_status for each month's published count.",
+    );
+  }
   if (piiRedacted && !rows.grouped)
     messages.push(
       'Individual exclusions contribute to the total and are withheld from discovery pages.',

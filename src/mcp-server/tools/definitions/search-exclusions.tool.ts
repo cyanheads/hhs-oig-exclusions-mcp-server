@@ -31,7 +31,7 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
         .min(1, 'Supply at least one group_by key.')
         .optional()
         .describe(
-          'Count by addition month, authority code, or both. Groups sort by the requested keys in order.',
+          'Count by addition month, authority code, or both. Groups sort by the requested keys in order. Groups by added_in count only active rows that still match a month’s file, leaving out rows since reinstated, removed, or corrected.',
         ),
       category: z
         .string()
@@ -48,7 +48,7 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
       excluded_from: optionalDate.describe('Inclusive first effective date.'),
       excluded_through: optionalDate.describe('Inclusive last effective date.'),
       added_in: optionalMonth.describe(
-        'OIG action month from mirror_status addition_months, in YYYY-MM format. A row’s effective date can be in a different month. Leave blank to omit.',
+        'OIG action month from mirror_status addition_months, in YYYY-MM format. Counts only active rows still matching that month’s file, omitting rows since reinstated, removed, or corrected; effective dates can fall in another month. Leave blank to omit.',
       ),
     },
     'Use the documented discovery filters and pagination fields.',

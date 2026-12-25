@@ -52,6 +52,7 @@ type WireResult = Awaited<ReturnType<typeof runToolContract>>;
 const wireResponse = z.looseObject({
   snapshot_id: z.string(),
   groups: z.array(z.unknown()).optional(),
+  notice: z.string(),
 });
 
 function wireText(result: WireResult) {
@@ -220,13 +221,48 @@ it('pages over active groups in requested key order and counts unattributed rows
       await runToolContract(searchExclusionsTool, {
         group_by: ['added_in', 'exclusion_type'],
       }),
-    ).groups,
-  ).toEqual([
-    { added_in: null, exclusion_type: '1128a1', entities: 0, individuals: 1 },
-    { added_in: null, exclusion_type: '1128b4', entities: 1, individuals: 0 },
-    { added_in: '2026-10', exclusion_type: '1128a1', entities: 1, individuals: 0 },
-    { added_in: '2026-11', exclusion_type: '1128b4', entities: 0, individuals: 1 },
-  ]);
+    ),
+  ).toMatchObject({
+    groups: [
+      { added_in: null, exclusion_type: '1128a1', entities: 0, individuals: 1 },
+      { added_in: null, exclusion_type: '1128b4', entities: 1, individuals: 0 },
+      { added_in: '2026-10', exclusion_type: '1128a1', entities: 1, individuals: 0 },
+      { added_in: '2026-11', exclusion_type: '1128b4', entities: 0, individuals: 1 },
+    ],
+    notice: expect.stringContaining(
+      "Groups by added_in count only active rows that still match a month's file. See addition_months in oig_list_reference topic mirror_status for each month's published count.",
+    ),
+  });
+  const filteredGrouped = success(
+    await runToolContract(searchExclusionsTool, {
+      added_in: '2026-10',
+      group_by: ['added_in'],
+    }),
+  );
+  expect(filteredGrouped).toMatchObject({
+    groups: [{ added_in: '2026-10', entities: 1, individuals: 0 }],
+    notice: expect.stringContaining(
+      "OIG's 2026-10 file lists 1 addition in all. Totals here count only active rows that still match an entry in that file. Rows since reinstated, removed, or corrected are not counted.",
+    ),
+  });
+  expect(filteredGrouped.notice).not.toContain('Groups by added_in count only');
+  const filteredByAuthority = success(
+    await runToolContract(searchExclusionsTool, {
+      added_in: '2026-10',
+      group_by: ['exclusion_type'],
+    }),
+  );
+  expect(filteredByAuthority).toMatchObject({
+    groups: [{ exclusion_type: '1128a1', entities: 1, individuals: 0 }],
+    notice: expect.stringContaining("OIG's 2026-10 file lists 1 addition in all."),
+  });
+  const authorityOnly = success(
+    await runToolContract(searchExclusionsTool, {
+      group_by: ['exclusion_type'],
+    }),
+  );
+  expect(authorityOnly.notice).not.toContain('added_in');
+  expect(authorityOnly.notice).not.toContain('file lists');
 });
 
 it('counts retained groups by source month and normalizes published Unicode code spellings', async () => {
@@ -304,7 +340,14 @@ it('keeps cap, empty pages and validation guidance consistent for groups', async
   });
   expect(
     success(await runToolContract(searchExclusionsTool, { group_by: ['added_in'], state: 'CA' })),
-  ).toMatchObject({ groups: [], groups_total: 0, totalCount: 0 });
+  ).toMatchObject({
+    groups: [],
+    groups_total: 0,
+    totalCount: 0,
+    notice: expect.stringMatching(
+      /^No groups match every supplied filter\..*Groups by added_in count only active rows that still match a month's file\./,
+    ),
+  });
   expect(
     success(
       await runToolContract(searchReinstatementsTool, {
