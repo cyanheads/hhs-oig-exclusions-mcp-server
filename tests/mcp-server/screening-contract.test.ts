@@ -2450,6 +2450,113 @@ describe('screening regressions', () => {
     }
   });
 
+  it('keeps token containment ahead of higher similarity for a single business name', async () => {
+    await publish([{ BUSNAME: 'HOME CARES' }, { BUSNAME: 'COMMUNITY HOME CARE' }]);
+    const { results } = await screen([{ kind: 'entity', name: 'Home Care' }]);
+    expect(results[0]).toMatchObject({
+      total: 2,
+      hits: [
+        { name: 'COMMUNITY HOME CARE', match: { fields_matched: ['name_tokens'] } },
+        { name: 'HOME CARES', match: { fields_matched: ['name'] } },
+      ],
+    });
+  });
+
+  it('interleaves fuzzy business names and keeps the best evidence across pages (#50)', async () => {
+    const legal = 'HARMONY HOME HEALTH CARE LLC';
+    const generic = Array.from({ length: 14 }, (_, i) => ({
+      BUSNAME: `HOME CARE ${String.fromCharCode(65 + i)}`,
+    }));
+    await publish([{ BUSNAME: legal, NPI: npi }, ...generic, { BUSNAME: 'MASON MEDICAL SUPPLY' }]);
+    const combined = {
+      kind: 'entity',
+      name: 'Harmoni Home Health Care LLC dba Home Care',
+      npi,
+    } as const;
+    const { results } = await screen([
+      combined,
+      { ...combined, offset: 10 },
+      { ...combined, offset: 20 },
+      { ...combined, name: 'Home Care dba Harmoni Home Health Care LLC' },
+      { kind: 'entity', name: 'Mason Medical Supplies LLC dba Home Care' },
+    ]);
+    const [first, second, past, reversed, mason] = results;
+    if (
+      first?.status !== 'screened' ||
+      second?.status !== 'screened' ||
+      reversed?.status !== 'screened' ||
+      mason?.status !== 'screened'
+    ) {
+      throw new Error('Expected screened business entries.');
+    }
+    for (const page of [first, reversed]) {
+      expect(page.hits.slice(0, 2).find((hit) => hit.name === legal)?.match).toMatchObject({
+        mode: 'fuzzy',
+        fields_matched: ['name'],
+        corroboration: { npi: 'match' },
+      });
+      expect(page.notice).toContain('HARMONI HOME HEALTH CARE');
+      expect(page.notice).not.toContain('matches a name candidate at offset');
+      expect(page).not.toHaveProperty('npi_listings');
+    }
+    expect(first).toMatchObject({ total: 15, next_offset: 10, fuzzy_capped: true });
+    expect(first.hits).toHaveLength(10);
+    expect(second).toMatchObject({ total: 15, next_offset: null, fuzzy_capped: false });
+    expect(second.notice).toContain('matches a name candidate at offset 0');
+    expect(second).not.toHaveProperty('npi_listings');
+    expect([...first.hits, ...second.hits].map((hit) => hit.name).sort()).toEqual(
+      [legal, ...generic.map((row) => row.BUSNAME)].sort(),
+    );
+    expect(past).toMatchObject({
+      total: 15,
+      hits: [],
+      next_offset: null,
+      notice: expect.stringContaining('no further candidates'),
+    });
+    expect(mason.hits[0]?.name).toBe('MASON MEDICAL SUPPLY');
+  });
+
+  it('splits punctuated queries and published aliases in both datasets (#51)', async () => {
+    const rows = [
+      { BUSNAME: 'ABRH CARE INC', NPI: npi },
+      { BUSNAME: 'FORDHAM, INC.[DBA]DUNCAN DRUGS' },
+      { BUSNAME: 'S.H.E. D / B / A OPELIKA CARE' },
+    ];
+    await publish(rows, rows);
+    const { results } = await screen([
+      { kind: 'entity', name: 'Sunrise Holdings LLC DBA. ABRH Care Inc', npi },
+      { kind: 'entity', name: 'Sunrise Holdings Inc.dba ABRH Care Inc' },
+      { kind: 'entity', name: 'Sunrise Holdings LLC—F / K / A “ABRH Care Inc”' },
+      { kind: 'entity', name: 'First Group [aka] Other Name “t / a” ABRH Care Inc' },
+      { kind: 'entity', name: 'Duncan Drugs Pharmacy' },
+      { kind: 'entity', name: 'Fordham Insurance' },
+      { kind: 'entity', name: 'SHE' },
+      { kind: 'entity', name: 'Sunrise Holdings LLC 7dba ABRH Care Inc' },
+    ]);
+    expect(results[0]).toMatchObject({ query: { name: 'SUNRISE HOLDINGS LLC DBA ABRH' } });
+    expect(results[0]).not.toHaveProperty('npi_listings');
+    for (const entry of results.slice(0, 4)) {
+      expect(entry).toMatchObject({
+        total: 1,
+        hits: [{ name: 'ABRH CARE INC', match: { mode: 'strict' } }],
+        reinstated: [{ name: 'ABRH CARE INC' }],
+        notice: expect.stringContaining('split business name: ABRH CARE.'),
+      });
+    }
+    expect(results[4]).toMatchObject({
+      hits: [
+        { name: rows[1]?.BUSNAME, match: { mode: 'strict', fields_matched: ['name_truncated'] } },
+      ],
+      reinstated: [{ name: rows[1]?.BUSNAME }],
+    });
+    expect(results[5]).toMatchObject({ hits: [{ match: { mode: 'fuzzy' } }], reinstated: [] });
+    expect(results[6]).toMatchObject({
+      hits: [{ name: rows[2]?.BUSNAME, match: { mode: 'strict' } }],
+      reinstated: [{ name: rows[2]?.BUSNAME }],
+    });
+    expect(results[7]).toMatchObject({ total: 0, hits: [], reinstated: [] });
+  });
+
   it('screens business alias markers on queries and published rows without false splits or premature truncation (#44)', async () => {
     const entityNpi = '1234567893';
     const secondNpi = '1245319599';

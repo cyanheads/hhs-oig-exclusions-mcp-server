@@ -91,6 +91,59 @@ describe('non-NFKD Latin letters and apostrophe variants (#45)', () => {
 });
 
 describe('business alias splitting (#44)', () => {
+  it('recognizes punctuated and spaced markers only at word boundaries (#51)', () => {
+    for (const marker of [
+      'DBA.',
+      'd/b/a.',
+      '"dba"',
+      '[dba',
+      '—dba',
+      '.dba',
+      '“a.k.a.”',
+      'D / B / A',
+      'A/ K /A',
+      'F /K/ A',
+      'N\t/\nK / A',
+      'T / A',
+      '«doing business as»',
+      '—now known as—',
+      '【formerly known as】',
+      '[also known as]',
+      '…trading as…',
+      '_fka_',
+      '🌐nka🌐',
+    ]) {
+      const sides = splitEntityAliases(`Origin ${marker} Target`);
+      expect(
+        sides.map((side) => normalizeName(side, 'entity')),
+        marker,
+      ).toEqual(['ORIGIN', 'TARGET']);
+    }
+    for (const value of [
+      'Adba',
+      'Akane',
+      'Édba',
+      '7dba',
+      'dba７',
+      'dba\u0301x',
+      'e\u0301dba',
+      '𐐀aka',
+      'fka北',
+      'X.D.B.A.Y.',
+      'A.K.A.N.E.',
+      'D.B.A.C. Health',
+      'X.D.B.A.',
+      'E\u0301.D.B.A.',
+      'D.B.A.𐐀.',
+      't.a.',
+      'T A',
+      'TA',
+      'D & B & A',
+    ]) {
+      expect(splitEntityAliases(value), value).toEqual([]);
+    }
+  });
+
   it('splits all supported standalone alias markers and preserves non-markers', () => {
     expect(splitEntityAliases('ABRH Care Inc dba Sunrise Home Health')).toEqual([
       'ABRH Care Inc ',
@@ -176,6 +229,11 @@ describe('linear-time scaling bounds', () => {
   it('keeps splitEntityAliases linear across 64x input growth', () => {
     const shapes: Array<(size: number) => string> = [
       (size) => 'a dba (d.b.a. '.repeat(Math.ceil(size / 14)).slice(0, size),
+      (size) => `d${' '.repeat(size)} / b / a`,
+      (size) => `t /${' '.repeat(size)}!a`,
+      (size) => `a.${' '.repeat(size)}k.a.z`,
+      (size) => `doing business${' '.repeat(size)}!as`,
+      (size) => 'D / B / A—'.repeat(Math.ceil(size / 10)).slice(0, size),
       (size) => `${'('.repeat(size / 2)}dba${')'.repeat(size / 2)}`,
       (size) => `${'§1 x'.repeat(Math.ceil(size / 4)).slice(0, size)}\ny`,
       (size) => '  \r\n'.repeat(Math.ceil(size / 4)).slice(0, size),

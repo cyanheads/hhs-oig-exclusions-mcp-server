@@ -47,7 +47,7 @@ await createApp({
   name: 'hhs-oig-exclusions-mcp-server',
   title: 'hhs-oig-exclusions-mcp-server',
   instructions:
-    'Screen whole names, including aliases and former names in separate entries, with oig_screen_name or screen exact identifiers with oig_screen_identifier. Review list_as_of and actions_through, and verify candidates by SSN or EIN at https://exclusions.oig.hhs.gov/ while keeping both identifiers out of tool calls. Clearance requires official verification beyond a candidate or empty result, and oig_list_reference covers verification guidance, LEIE coverage, and mirror status while oig_search_exclusions browses active exclusions and oig_search_reinstatements browses retained reinstatement supplements.',
+    'Screen whole names, using separate entries for personal aliases and former names, with oig_screen_name or screen exact identifiers with oig_screen_identifier. Review list_as_of and actions_through, and verify candidates by SSN or EIN at https://exclusions.oig.hhs.gov/ while keeping both identifiers out of tool calls. Clearance requires official verification beyond a candidate or empty result, and oig_list_reference covers verification guidance, LEIE coverage, and mirror status while oig_search_exclusions browses active exclusions and oig_search_reinstatements browses retained reinstatement supplements.',
   tools: [
     screenNameTool,
     screenIdentifierTool,

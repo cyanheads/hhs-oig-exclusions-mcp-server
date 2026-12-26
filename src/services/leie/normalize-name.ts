@@ -84,167 +84,72 @@ const multiWordAliasMarkers = new Map<string, readonly string[]>([
   ['now', ['known', 'as']],
   ['trading', ['as']],
 ]);
-const maxAliasWordLength = 8;
+const slash = /^\s*\/\s*$/;
+const dot = /^\.\s*$/;
+const space = /^\s+$/;
+const initial = /^[\p{L}\p{N}]\p{M}*$/u;
+type AliasWord = { value: string; start: number; end: number };
 
-type AliasTokenKind = 'ws' | 'slash' | 'dot' | 'punct' | 'word';
-type AliasToken = { kind: AliasTokenKind; start: number; end: number };
-
-function isWhitespaceChar(value: string, index: number): boolean {
-  const code = value.charCodeAt(index);
-  if (code <= 0x20) return code === 0x20 || (code >= 0x09 && code <= 0x0d);
-  return code > 0x7f && /\s/.test(value[index] ?? '');
-}
-
-function isAliasPunctChar(code: number): boolean {
-  return (
-    code === 0x2c || // ,
-    code === 0x3b || // ;
-    code === 0x2d || // -
-    code === 0x3a || // :
-    code === 0x28 || // (
-    code === 0x29 // )
-  );
-}
-
-function isAliasBoundary(token: AliasToken | undefined): boolean {
-  return (
-    token === undefined || token.kind === 'ws' || token.kind === 'slash' || token.kind === 'punct'
-  );
-}
-
-function tokenizeAliases(raw: string): AliasToken[] {
-  const tokens: AliasToken[] = [];
-  let pos = 0;
-  const len = raw.length;
-  while (pos < len) {
-    const start = pos;
-    const code = raw.charCodeAt(pos);
-    if (isWhitespaceChar(raw, pos)) {
-      pos++;
-      while (pos < len && isWhitespaceChar(raw, pos)) pos++;
-      tokens.push({ kind: 'ws', start, end: pos });
-    } else if (code === 0x2f) {
-      pos++;
-      tokens.push({ kind: 'slash', start, end: pos });
-    } else if (code === 0x2e) {
-      pos++;
-      tokens.push({ kind: 'dot', start, end: pos });
-    } else if (isAliasPunctChar(code)) {
-      pos++;
-      while (pos < len && isAliasPunctChar(raw.charCodeAt(pos))) pos++;
-      tokens.push({ kind: 'punct', start, end: pos });
-    } else {
-      pos++;
-      while (pos < len) {
-        const next = raw.charCodeAt(pos);
-        if (next === 0x2f || next === 0x2e || isAliasPunctChar(next) || isWhitespaceChar(raw, pos))
-          break;
-        pos++;
-      }
-      tokens.push({ kind: 'word', start, end: pos });
-    }
-  }
-  return tokens;
-}
-
-function aliasWordAt(
+function markerEnd(
   raw: string,
-  tokens: readonly AliasToken[],
+  words: readonly AliasWord[],
   index: number,
-): string | undefined {
-  const token = tokens[index];
-  if (token?.kind !== 'word' || token.end - token.start > maxAliasWordLength) return undefined;
-  return raw.slice(token.start, token.end).toLowerCase();
-}
-
-function matchAliasMarker(
-  raw: string,
-  tokens: readonly AliasToken[],
-  index: number,
+  first: AliasWord,
 ): number | undefined {
-  if (!isAliasBoundary(tokens[index - 1])) return undefined;
-  const first = aliasWordAt(raw, tokens, index);
-  if (!first) return undefined;
+  if (joinedAliasMarkers.has(first.value)) return first.end;
+  const second = words[index + 1];
+  if (!second) return;
+  const gap = raw.slice(first.end, second.start);
+  if (first.value === 't') return second.value === 'a' && slash.test(gap) ? second.end : undefined;
 
-  if (joinedAliasMarkers.has(first)) {
-    return isAliasBoundary(tokens[index + 1]) ? index + 1 : undefined;
-  }
-
-  const triplet = aliasTriplets.get(first);
-  if (triplet) {
-    const [second, third] = triplet;
-    const sep = tokens[index + 1]?.kind;
-    if (
-      (sep === 'slash' || sep === 'ws') &&
-      aliasWordAt(raw, tokens, index + 2) === second &&
-      tokens[index + 3]?.kind === sep &&
-      aliasWordAt(raw, tokens, index + 4) === third &&
-      isAliasBoundary(tokens[index + 5])
-    ) {
-      return index + 5;
+  const phrase = multiWordAliasMarkers.get(first.value);
+  if (phrase) {
+    let previous = first;
+    for (const [offset, expected] of phrase.entries()) {
+      const next = words[index + offset + 1];
+      if (next?.value !== expected || !space.test(raw.slice(previous.end, next.start))) return;
+      previous = next;
     }
-    if (sep === 'dot') {
-      let cursor = index + 2;
-      if (tokens[cursor]?.kind === 'ws') cursor++;
-      if (aliasWordAt(raw, tokens, cursor) !== second || tokens[cursor + 1]?.kind !== 'dot') {
-        return undefined;
-      }
-      cursor += 2;
-      if (tokens[cursor]?.kind === 'ws') cursor++;
-      if (aliasWordAt(raw, tokens, cursor) !== third) return undefined;
-      cursor++;
-      if (tokens[cursor]?.kind === 'dot') cursor++;
-      return isAliasBoundary(tokens[cursor]) ? cursor : undefined;
-    }
-    return undefined;
+    return previous.end;
   }
 
-  if (
-    first === 't' &&
-    tokens[index + 1]?.kind === 'slash' &&
-    aliasWordAt(raw, tokens, index + 2) === 'a' &&
-    isAliasBoundary(tokens[index + 3])
-  ) {
-    return index + 3;
-  }
+  const triplet = aliasTriplets.get(first.value);
+  const third = words[index + 2];
+  if (!triplet || second.value !== triplet[0] || third?.value !== triplet[1]) return;
+  const tail = raw.slice(second.end, third.start);
+  if (space.test(gap) && space.test(tail)) return third.end;
+  if (slash.test(gap) && slash.test(tail)) return third.end;
+  if (!dot.test(gap) || !dot.test(tail)) return;
 
-  const phraseTail = multiWordAliasMarkers.get(first);
-  if (phraseTail) {
-    let cursor = index + 1;
-    for (const expected of phraseTail) {
-      if (tokens[cursor]?.kind !== 'ws' || aliasWordAt(raw, tokens, cursor + 1) !== expected) {
-        return undefined;
-      }
-      cursor += 2;
-    }
-    return isAliasBoundary(tokens[cursor]) ? cursor : undefined;
-  }
-
-  return undefined;
+  // A dotted triplet embedded in a longer run of initials (X.D.B.A.Y.) is part of the name.
+  const before = words[index - 1];
+  const after = words[index + 3];
+  if (before && initial.test(before.value) && raw.slice(before.end, first.start) === '.') return;
+  if (after && initial.test(after.value) && raw.slice(third.end, after.start) === '.') return;
+  return third.end;
 }
 
 /**
- * Split a raw business name before the 30-character cut at standalone alias markers.
- * Returns raw segments in input order when at least one marker is present, or an empty array.
+ * Split raw business names before the source-width cut, retaining the original offsets.
+ * Keep combining marks in their word so a decomposed accent cannot expose a false marker.
  */
 export function splitEntityAliases(raw: string): string[] {
-  const tokens = tokenizeAliases(raw);
+  const words = Array.from(raw.matchAll(/[\p{L}\p{M}\p{N}]+/gu), ({ 0: word, index }) => ({
+    value: word.toLowerCase(),
+    start: index,
+    end: index + word.length,
+  }));
   const segments: string[] = [];
-  let segmentStart = 0;
-  for (let i = 0; i < tokens.length; ) {
-    const after = matchAliasMarker(raw, tokens, i);
-    if (after !== undefined) {
-      const markerStart = tokens[i]?.start ?? raw.length;
-      const markerEnd = tokens[after - 1]?.end ?? raw.length;
-      segments.push(raw.slice(segmentStart, markerStart));
-      segmentStart = markerEnd;
-      i = after;
-    } else {
-      i++;
-    }
+  let start = 0;
+  for (const [i, word] of words.entries()) {
+    if (word.start < start) continue;
+    const end = markerEnd(raw, words, i, word);
+    if (end === undefined) continue;
+    segments.push(raw.slice(start, word.start));
+    start = raw[end] === '.' ? end + 1 : end;
   }
   if (segments.length === 0) return [];
-  segments.push(raw.slice(segmentStart));
+  segments.push(raw.slice(start));
   return segments;
 }
 

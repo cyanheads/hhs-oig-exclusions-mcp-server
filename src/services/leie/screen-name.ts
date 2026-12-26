@@ -398,7 +398,11 @@ function entityReinstatements(index: Index, name: string, keys: EntityKeys): Nam
   return [...rows];
 }
 
-function compareEntityRoute(left: Candidate, right: Candidate): number {
+function compareEntityRoute(left: Candidate, right: Candidate, acrossNames = false): number {
+  // Token containment is meaningful only relative to the same query.
+  if (acrossNames && left.mode === 'fuzzy' && right.mode === 'fuzzy') {
+    return similarityRank(right) - similarityRank(left);
+  }
   const leftExactStrict = left.mode === 'strict' && left.fields[0] !== 'name_truncated';
   const rightExactStrict = right.mode === 'strict' && right.fields[0] !== 'name_truncated';
   return Number(rightExactStrict) - Number(leftExactStrict) || compareActive(left, right);
@@ -431,7 +435,7 @@ function entityCandidates(index: Index, query: string, keys: EntityKeys): Candid
       }
     }
   }
-  return [...best.values()];
+  return [...best.values()].sort(compareActive);
 }
 
 function screenEntity(
@@ -440,9 +444,6 @@ function screenEntity(
   wholeName: string,
 ): { candidates: Candidate[]; reinstatementRows: NameRow[]; matchedSides: string[] } {
   const wholeKeys = entityKeys(rawName);
-  const wholeCandidates = entityCandidates(names.active, wholeName, wholeKeys);
-  const wholeReinstatements = entityReinstatements(names.reinstatements, wholeName, wholeKeys);
-
   const rawSides = splitEntityAliases(rawName);
   const sides: { name: string; keys: EntityKeys }[] = [];
   if (rawSides.length > 0) {
@@ -460,29 +461,42 @@ function screenEntity(
   }
   if (sides.length === 0) {
     return {
-      candidates: wholeCandidates,
-      reinstatementRows: wholeReinstatements,
+      candidates: entityCandidates(names.active, wholeName, wholeKeys),
+      reinstatementRows: entityReinstatements(names.reinstatements, wholeName, wholeKeys),
       matchedSides: [],
     };
   }
 
-  const activeByRowId = new Map<number, { candidate: Candidate; matchedSide?: string }>(
-    wholeCandidates.map((candidate) => [candidate.row.row_id, { candidate }]),
-  );
-  const reinByRowId = new Map<number, { row: NameRow; matchedSide?: string }>(
-    wholeReinstatements.map((row) => [row.row_id, { row }]),
-  );
-
-  for (const { name, keys } of sides) {
+  const activeByRowId = new Map<
+    number,
+    { candidate: Candidate; matchedSide: string | undefined; position: number }
+  >();
+  const reinByRowId = new Map<number, { row: NameRow; matchedSide: string | undefined }>();
+  const queries = [{ name: wholeName, keys: wholeKeys }, ...sides];
+  for (const [route, { name, keys }] of queries.entries()) {
+    const matchedSide = route === 0 ? undefined : name;
+    let fuzzyIndex = 0;
     for (const candidate of entityCandidates(names.active, name, keys)) {
-      const existing = activeByRowId.get(candidate.row.row_id);
-      if (!existing || compareEntityRoute(candidate, existing.candidate) < 0) {
-        activeByRowId.set(candidate.row.row_id, { candidate, matchedSide: name });
+      /**
+       * Interleave fuzzy lists by rank. A row keeps its earliest slot even if a later name
+       * provides stronger evidence. Visiting the whole name first wins evidence ties.
+       */
+      const position = candidate.mode === 'strict' ? -1 : fuzzyIndex++ * queries.length + route;
+      const id = candidate.row.row_id;
+      const existing = activeByRowId.get(id);
+      if (!existing) {
+        activeByRowId.set(id, { candidate, matchedSide, position });
+        continue;
+      }
+      existing.position = Math.min(existing.position, position);
+      if (compareEntityRoute(candidate, existing.candidate, true) < 0) {
+        existing.candidate = candidate;
+        existing.matchedSide = matchedSide;
       }
     }
     for (const row of entityReinstatements(names.reinstatements, name, keys)) {
       if (!reinByRowId.has(row.row_id)) {
-        reinByRowId.set(row.row_id, { row, matchedSide: name });
+        reinByRowId.set(row.row_id, { row, matchedSide });
       }
     }
   }
@@ -499,7 +513,9 @@ function screenEntity(
   );
 
   return {
-    candidates: [...activeByRowId.values()].map(({ candidate }) => candidate),
+    candidates: [...activeByRowId.values()]
+      .sort((a, b) => a.position - b.position || compareActive(a.candidate, b.candidate))
+      .map(({ candidate }) => candidate),
     reinstatementRows: [...reinByRowId.values()].map(({ row }) => row),
     matchedSides,
   };
@@ -668,14 +684,13 @@ export function screenName(
         !prefix && party.kind === 'individual' && party.first_name
           ? splitGivenName(party.first_name)
           : undefined,
-      );
+      ).sort(compareActive);
       reinstatementRows = individualReinstatements(
         names.reinstatements,
         query.last_name ?? '',
         query.first_name ?? '',
       );
     }
-    candidates.sort(compareActive);
 
     let nonStrictCount = 0;
     const selected = candidates.filter((candidate) => {

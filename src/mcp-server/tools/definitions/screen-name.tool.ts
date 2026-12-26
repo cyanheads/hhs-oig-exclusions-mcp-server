@@ -71,7 +71,7 @@ const entity = z
       .string()
       .optional()
       .describe(
-        'Business name at exclusion. A dba, aka, fka, nka, or t/a entry is screened under both the whole name and each split name.',
+        'Business name at exclusion. Standalone dba, aka, fka, nka or t/a markers can touch punctuation or use spaced slashes (D / B / A). Screening checks the whole entry and each split name.',
       ),
     ...location,
   })
@@ -107,7 +107,10 @@ const hit = screeningRecords.active
               .describe(
                 'Given-name similarity. given_name_split uses the lower component score for full names, the leading first-name score for an agreeing middle initial, or the MIDNAME score when a leading initial agrees with a full FIRSTNAME. first_name_leading uses the leading first-name score. first_name_from_middle scores against MIDNAME.',
               ),
-            name: z.number().optional().describe('Whole-name similarity for a business.'),
+            name: z
+              .number()
+              .optional()
+              .describe('Business similarity for the winning whole-name or split-name match.'),
           })
           .optional()
           .describe('Jaro–Winkler similarity from 0 to 1, omitted for prefix matches.'),
@@ -146,7 +149,9 @@ export const screenNameTool = tool('oig_screen_name', {
           .describe('Individual or organization to screen.'),
       )
       .min(1)
-      .describe('Roster in screening order. Use separate entries for aliases and former names.'),
+      .describe(
+        'Roster in screening order. Use separate entries for personal aliases and former names.',
+      ),
   }),
   output: z.object({
     ...editionFields,
@@ -172,7 +177,11 @@ export const screenNameTool = tool('oig_screen_name', {
                   .describe(
                     'Matching active name candidates before capping fuzzy or prefix matches; excludes rows returned only in npi_listings.',
                   ),
-                hits: z.array(hit).describe('Active candidates, strongest first.'),
+                hits: z
+                  .array(hit)
+                  .describe(
+                    'Strict active matches first. For split business entries, fuzzy candidates alternate between the ranked lists for the whole entry and each name. Each row appears once.',
+                  ),
                 fuzzy_capped: z.boolean().describe('More fuzzy candidates follow this page.'),
                 prefix_capped: z
                   .boolean()
