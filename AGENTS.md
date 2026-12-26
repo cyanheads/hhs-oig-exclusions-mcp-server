@@ -52,6 +52,7 @@ import {
   formatResult,
   localRead,
   reinstatement,
+  reinstatementCoverage,
 } from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
 
@@ -67,22 +68,19 @@ export const screenIdentifierTool = tool('oig_screen_identifier', {
   // readOnly, idempotent, closed world: tools read only the local mirror.
   annotations: localRead,
   // A closed object that rejects unknown keys without echoing caller-supplied names.
-  input: privateInput(
-    {
-      identifiers: z
-        .array(
-          privateInput(
-            { ...item.shape, index: index.optional() },
-            'Supply only the identifier type, value, and optional index.',
-          ).describe('One identifier to screen.'),
-        )
-        .min(1)
-        .describe('Nonempty batch in caller order.'),
-    },
-    'Supply the identifiers array.',
-  ),
+  input: privateInput({
+    identifiers: z
+      .array(
+        privateInput({ ...item.shape, index: index.optional() }).describe(
+          'One identifier to screen.',
+        ),
+      )
+      .min(1)
+      .describe('Nonempty batch in caller order.'),
+  }),
   output: z.object({
     ...editionFields, // list_as_of, actions_through, snapshot_id, pii_redacted, freshness_notice
+    reinstatement_coverage: reinstatementCoverage,
     results: z
       .array(
         z
