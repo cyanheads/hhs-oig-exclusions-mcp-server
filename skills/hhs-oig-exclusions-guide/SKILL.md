@@ -4,7 +4,7 @@ description: Use the oig_* tools to screen a roster against the HHS OIG LEIE, re
 license: Apache-2.0
 metadata:
   author: "cyanheads"
-  version: "1.4"
+  version: "1.5"
 ---
 
 ## Scope
@@ -30,7 +30,7 @@ Use the keyless LEIE mirror for HHS Office of Inspector General exclusion screen
 
 1. Use `oig_screen_name` for whole first and last names or whole business names. Submit individual aliases, nicknames, and former names as separate entries; business entries with `dba`/`aka`/`fka` markers are screened under each name as well as the whole entry. If you supplied an `npi`, check `notice` for any off-page candidate offset(s) to fetch and review `npi_listings` when present for rows listed under another name alongside `hits` and `reinstated`. Use `oig_screen_identifier` for exact lookups. Individual prefix search requires a trusted full-detail installation. On a redacted mirror, recover from a partial name with the whole name or a supported identifier.
 2. Resubmit each screening tool's `deferred` array unchanged until it is empty. Preserve `index` across calls and resolve or report every refused name and invalid identifier as unscreened.
-3. For each name with a non-null `next_offset`, resubmit the original party with its roster index and the returned offset. Strict active hits appear on the first page. Later pages continue the fuzzy or prefix candidates, while reinstatement evidence is returned independently. Compare each page's `snapshot_id` with the first page's ID. Restart that party at offset zero if the edition changes. If combining batches into a single-edition report, check the edition of every batch.
+3. For each name with a non-null `next_offset`, resubmit the original party with its roster index and the returned offset. Strict active hits appear on the first page. Later pages continue the fuzzy or prefix candidates, while reinstatement evidence is returned independently. For a business with aliases, review every page even after a low score. The whole entry and its split names take turns, so a closer match can follow. Compare each page's `snapshot_id` with the first page's ID. Restart that party at offset zero if the edition changes. If combining batches into a single-edition report, check the edition of every batch.
 4. Report the coverage dates, completed and unresolved screens, and the candidates needing verification. Keep match evidence, active listing, reinstatement, and verified identity distinct.
 
 ### Monitor monthly additions and reinstatements

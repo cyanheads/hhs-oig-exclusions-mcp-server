@@ -168,7 +168,7 @@ await createApp({
   name: 'hhs-oig-exclusions-mcp-server',
   title: 'hhs-oig-exclusions-mcp-server',
   // Verification, clearance, and tool-routing guidance; full text in src/index.ts.
-  instructions: 'Screen whole names, including aliases and former names in separate entries, …',
+  instructions: 'Screen whole names, using separate entries for personal aliases and former names, …',
   tools: [screenNameTool, screenIdentifierTool, searchExclusionsTool, searchReinstatementsTool, listReferenceTool],
   sessionMode: 'stateless',
   async setup(core) {
