@@ -7,7 +7,13 @@ import { JsonRpcErrorCode } from '@cyanheads/mcp-ts-core/errors';
 import { getServerConfig } from '../../../config/server-config.js';
 import { screenName } from '../../../services/leie/screen-name.js';
 import { readSnapshot } from '../../../services/mirror/serving-mirror.js';
-import { editionFields, formatResult, localRead, screeningRecords } from '../exclusion-schema.js';
+import {
+  editionFields,
+  formatResult,
+  localRead,
+  reinstatementCoverage,
+  screeningRecords,
+} from '../exclusion-schema.js';
 import { privateInput } from '../private-input.js';
 
 const location = {
@@ -38,7 +44,6 @@ const offset = z
     'Position among fuzzy or prefix candidates. Use next_offset to continue on the same snapshot.',
   );
 const continuationFields = { index: index.optional(), offset: offset.optional() };
-const unexpectedPartyFields = 'Supply only the documented fields for this party.';
 const individual = z
   .strictObject({
     kind: z.literal('individual').describe('An individual clinician, employee, or other person.'),
@@ -62,7 +67,12 @@ const individual = z
 const entity = z
   .strictObject({
     kind: z.literal('entity').describe('A business or organization.'),
-    name: z.string().optional().describe('Business name at exclusion.'),
+    name: z
+      .string()
+      .optional()
+      .describe(
+        'Business name at exclusion. A dba, aka, fka, nka, or t/a entry is screened under both the whole name and each split name.',
+      ),
     ...location,
   })
   .describe('Business screening fields.');
@@ -121,30 +131,26 @@ export const screenNameTool = tool('oig_screen_name', {
   description:
     'Screen the first 25 roster entries by individual or business name and resubmit any deferred entries unchanged. Use next_offset as the party offset to continue reviewing non-strict candidates. Review match evidence, separate reinstatements, and any npi_listings for supplied NPIs listed under another name, then verify candidates with OIG.',
   annotations: localRead,
-  input: privateInput(
-    {
-      parties: z
-        .array(
-          z
-            .discriminatedUnion('kind', [
-              privateInput(
-                { ...individual.shape, ...continuationFields },
-                unexpectedPartyFields,
-              ).describe('Individual screening fields.'),
-              privateInput(
-                { ...entity.shape, ...continuationFields },
-                unexpectedPartyFields,
-              ).describe('Business screening fields.'),
-            ])
-            .describe('Individual or organization to screen.'),
-        )
-        .min(1)
-        .describe('Roster in screening order. Use separate entries for aliases and former names.'),
-    },
-    'Supply the parties array.',
-  ),
+  input: privateInput({
+    parties: z
+      .array(
+        z
+          .discriminatedUnion('kind', [
+            privateInput({ ...individual.shape, ...continuationFields }).describe(
+              'Individual screening fields.',
+            ),
+            privateInput({ ...entity.shape, ...continuationFields }).describe(
+              'Business screening fields.',
+            ),
+          ])
+          .describe('Individual or organization to screen.'),
+      )
+      .min(1)
+      .describe('Roster in screening order. Use separate entries for aliases and former names.'),
+  }),
   output: z.object({
     ...editionFields,
+    reinstatement_coverage: reinstatementCoverage,
     results: z
       .array(
         z
@@ -185,7 +191,9 @@ export const screenNameTool = tool('oig_screen_name', {
                       .extend({ corroboration })
                       .describe('One strict reinstatement match with corroboration.'),
                   )
-                  .describe('Strict matches in retained reinstatement supplements.'),
+                  .describe(
+                    'Strict matches in retained reinstatement supplements covered by reinstatement_coverage.',
+                  ),
                 npi_listings: z
                   .object({
                     exclusions: z
@@ -196,7 +204,7 @@ export const screenNameTool = tool('oig_screen_name', {
                     reinstated: z
                       .array(screeningRecords.reinstated)
                       .describe(
-                        'Retained reinstatement rows listed under the supplied NPI that did not match the name.',
+                        'Retained reinstatement rows listed under the supplied NPI that did not match the name, within reinstatement_coverage.',
                       ),
                   })
                   .optional()

@@ -11,6 +11,7 @@ import { listReferenceTool } from '../../src/mcp-server/tools/definitions/list-r
 import { screenIdentifierTool } from '../../src/mcp-server/tools/definitions/screen-identifier.tool.js';
 import { screenNameTool } from '../../src/mcp-server/tools/definitions/screen-name.tool.js';
 import { searchExclusionsTool } from '../../src/mcp-server/tools/definitions/search-exclusions.tool.js';
+import { searchReinstatementsTool } from '../../src/mcp-server/tools/definitions/search-reinstatements.tool.js';
 import {
   joinedInitials,
   normalizeName,
@@ -2270,7 +2271,9 @@ describe('screening regressions', () => {
         },
       });
       expect(results[idx]?.notice).toContain(
-        'The supplied NPI is on file for LEIE rows under another name. Review npi_listings. Active-list candidates matched',
+        idx === 4
+          ? 'The supplied NPI is on file for LEIE rows under another name. Review npi_listings. Active-list candidates matched'
+          : 'The supplied NPI is on file for LEIE rows under another name. Review npi_listings. The supplied NPI matches a name candidate at offset 10. Active-list candidates matched',
       );
       expect(results[idx]?.notice.split(verifyText)).toHaveLength(2);
       expect(results[idx]?.notice).toContain(
@@ -2393,6 +2396,546 @@ describe('screening regressions', () => {
       }
     },
   );
+
+  it('folds non-NFKD Latin letters and apostrophe variants across active and reinstatement screening (#45)', async () => {
+    const active = [
+      { LASTNAME: 'DO', FIRSTNAME: 'QUXLEY' },
+      { LASTNAME: 'STRAUSS', FIRSTNAME: 'HANS' },
+      { LASTNAME: 'SORENSEN', FIRSTNAME: 'SOVEN' },
+      { LASTNAME: 'LUKASZ', FIRSTNAME: 'MAREK' },
+      { LASTNAME: 'DIYARBAKIR', FIRSTNAME: 'DENIZ' },
+      { LASTNAME: 'AEGIR', FIRSTNAME: 'SOL' },
+      { LASTNAME: 'COEUR', FIRSTNAME: 'REMI' },
+      { LASTNAME: 'THOR', FIRSTNAME: 'ARNE' },
+      { LASTNAME: "O'BRIEN", FIRSTNAME: 'NORA' },
+      { BUSNAME: "O'BRIEN CARE INC" },
+    ];
+    await publish(active, active);
+    const { results } = await screen([
+      { kind: 'individual', first_name: 'Quxley', last_name: 'Đỗ' },
+      { kind: 'individual', first_name: 'Hans', last_name: 'Strauß' },
+      { kind: 'individual', first_name: 'Hans', last_name: 'STRAUẞ' },
+      { kind: 'individual', first_name: 'Soven', last_name: 'Sørensen' },
+      { kind: 'individual', first_name: 'Marek', last_name: 'Łukasz' },
+      { kind: 'individual', first_name: 'Deniz', last_name: 'Diyarbakır' },
+      { kind: 'individual', first_name: 'Sol', last_name: 'Ǽgir' },
+      { kind: 'individual', first_name: 'Remi', last_name: 'Cœur' },
+      { kind: 'individual', first_name: 'Arne', last_name: 'Þór' },
+      { kind: 'individual', first_name: 'Nora', last_name: 'O`Brien' },
+      { kind: 'individual', first_name: 'Nora', last_name: 'O´Brien' },
+      { kind: 'individual', first_name: 'Nora', last_name: 'OʻBrien' },
+      { kind: 'individual', first_name: 'Nora', last_name: 'OʽBrien' },
+      { kind: 'individual', first_name: 'Nora', last_name: 'O′Brien' },
+      { kind: 'individual', first_name: 'Nora', last_name: 'O＇Brien' },
+      { kind: 'individual', first_name: 'Nora', last_name: 'O｀Brien' },
+      { kind: 'entity', name: 'O`Brien Care Inc' },
+    ]);
+    expect(results[0]).toMatchObject({
+      status: 'screened',
+      query: { last_name: 'DO', first_name: 'QUXLEY' },
+      total: 1,
+      hits: [{ name: 'QUXLEY DO', match: { mode: 'strict' } }],
+      reinstated: [{ name: 'QUXLEY DO' }],
+    });
+    if (results[0]?.status === 'screened') {
+      expect(results[0].notice).not.toContain('only an initial for the last name');
+    }
+    for (const entry of results.slice(1)) {
+      expect(entry).toMatchObject({
+        status: 'screened',
+        total: 1,
+        hits: [{ match: { mode: 'strict' } }],
+        reinstated: [expect.objectContaining({ supplement_month: '2026-11' })],
+      });
+    }
+  });
+
+  it('screens business alias markers on queries and published rows without false splits or premature truncation (#44)', async () => {
+    const entityNpi = '1234567893';
+    const secondNpi = '1245319599';
+    const rows = [
+      { BUSNAME: 'ABRH CARE INC', NPI: entityNpi },
+      { BUSNAME: 'SUNRISE HOME HEALTH LLC' },
+      { BUSNAME: 'DBA RED CROSS HOME CARE, INC' },
+      { BUSNAME: 'FORDHAM, INC, DBA DUNCAN DRUGS' },
+      { BUSNAME: 'S.H.E. DBA OPELIKA HEALTH CARE' },
+      { BUSNAME: 'ADBA CARE INC' },
+      { BUSNAME: 'AKANE HEALTH LLC' },
+      { BUSNAME: 'WOUND HEALING ASSOCIATES OF TA' },
+      { BUSNAME: 'UNMARKED PARENTHESES (CLINIC)' },
+      { BUSNAME: 'STRAUSS HEALTH LLC', NPI: secondNpi },
+      { BUSNAME: "O'BRIEN CARE INC" },
+      { BUSNAME: 'NORTHBAY SYNTHETIC CARE INC' },
+    ];
+    await publish(rows, [
+      { BUSNAME: 'ABRH CARE INC', NPI: entityNpi },
+      { BUSNAME: 'FORDHAM, INC, DBA DUNCAN DRUGS' },
+      { BUSNAME: 'DBA RED CROSS HOME CARE, INC' },
+      { BUSNAME: 'NORTHBAY SYNTHETIC CARE INC' },
+    ]);
+
+    const { results } = await screen([
+      { kind: 'entity', name: 'ABRH Care Inc dba Sunrise Home Health', npi: entityNpi },
+      { kind: 'entity', name: 'Sunrise Holdings LLC dba ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo, Inc., d/b/a: ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo (d. b. a. ABRH Care Inc)' },
+      { kind: 'entity', name: 'Foo d b a ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo a.k.a. ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo f/k/a ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo n/k/a ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo t/a ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo doing business as ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo also known as ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo formerly known as ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo now known as ABRH Care Inc' },
+      { kind: 'entity', name: 'Foo trading as ABRH Care Inc' },
+      { kind: 'entity', name: 'Alpha Corp dba Beta LLC fka ABRH Care Inc' },
+      { kind: 'entity', name: 'Inc dba ABRH Care Inc' },
+      { kind: 'entity', name: 'dba ABRH Care Inc' },
+      { kind: 'entity', name: 'ABRH Care Inc dba' },
+      { kind: 'entity', name: 'dba' },
+      { kind: 'entity', name: 'Red Cross Home Care, Inc.' },
+      { kind: 'entity', name: 'SHE' },
+      { kind: 'entity', name: 'Fordham, Inc., dba Duncan Drugs' },
+      { kind: 'entity', name: 'Duncan Drugs Pharmacy' },
+      { kind: 'entity', name: 'Opelika Health Care Center' },
+      { kind: 'entity', name: 'Fordham Insurance' },
+    ]);
+
+    expect(results[0]).toMatchObject({
+      status: 'screened',
+      query: { name: 'ABRH CARE INC DBA SUNRISE HOME' },
+      total: 2,
+      hits: [
+        { name: 'ABRH CARE INC', match: { mode: 'strict', corroboration: { npi: 'match' } } },
+        { name: 'SUNRISE HOME HEALTH LLC', match: { mode: 'strict' } },
+      ],
+      reinstated: [{ name: 'ABRH CARE INC' }],
+    });
+    expect(results[0]).not.toHaveProperty('npi_listings');
+    if (results[0]?.status === 'screened') {
+      expect(results[0].notice).toContain('ABRH CARE, SUNRISE HOME HEALTH');
+    }
+
+    expect(results[1]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'ABRH CARE INC', match: { mode: 'strict' } }],
+      reinstated: [{ name: 'ABRH CARE INC' }],
+    });
+    if (results[1]?.status === 'screened') {
+      expect(results[1].notice).toContain('ABRH CARE');
+      expect(results[1].notice).not.toContain('SUNRISE HOLDINGS');
+    }
+
+    for (const entry of results.slice(2, 18)) {
+      expect(entry).toMatchObject({
+        status: 'screened',
+        total: 1,
+        hits: [{ name: 'ABRH CARE INC', match: { mode: 'strict' } }],
+      });
+    }
+    expect(results[18]).toMatchObject({ status: 'screened', query: { name: 'DBA' } });
+    if (results[18]?.status === 'screened') {
+      expect(results[18].notice).not.toMatch(/split business name/i);
+    }
+    expect(results[19]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'DBA RED CROSS HOME CARE, INC', match: { mode: 'strict' } }],
+      reinstated: [{ name: 'DBA RED CROSS HOME CARE, INC' }],
+    });
+    expect(results[20]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'S.H.E. DBA OPELIKA HEALTH CARE', match: { mode: 'strict' } }],
+    });
+    expect(results[21]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'FORDHAM, INC, DBA DUNCAN DRUGS', match: { mode: 'strict' } }],
+      reinstated: [{ name: 'FORDHAM, INC, DBA DUNCAN DRUGS' }],
+    });
+    if (results[21]?.status === 'screened') {
+      expect(results[21].notice).not.toMatch(/split business name/i);
+    }
+    expect(results[22]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [
+        {
+          name: 'FORDHAM, INC, DBA DUNCAN DRUGS',
+          match: { mode: 'strict', fields_matched: ['name_truncated'] },
+        },
+      ],
+    });
+    expect(results[23]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [
+        {
+          name: 'S.H.E. DBA OPELIKA HEALTH CARE',
+          match: { mode: 'strict', fields_matched: ['name_truncated'] },
+        },
+      ],
+    });
+    expect(results[24]).toMatchObject({
+      status: 'screened',
+      hits: [
+        {
+          name: 'FORDHAM, INC, DBA DUNCAN DRUGS',
+          match: { mode: 'fuzzy', fields_matched: ['name'] },
+        },
+      ],
+    });
+
+    const second = await screen([
+      { kind: 'entity', name: 'Adba Care' },
+      { kind: 'entity', name: 'Akane Health' },
+      { kind: 'entity', name: 'Wound Healing Associates of TA' },
+      { kind: 'entity', name: 'Clinic' },
+      { kind: 'entity', name: 'Fordham Insurance Partners' },
+      { kind: 'entity', name: 'O`Brien Care dba Strauß Health', npi: secondNpi },
+      {
+        kind: 'entity',
+        name: 'Northbay Synthetic Care Limited Liability Company dba Other Clinic',
+      },
+      {
+        kind: 'entity',
+        name: 'Northbay Synthetic Care Limited Liability Company dba Northbay Synthetic Care Limited Partnership',
+      },
+    ]);
+    expect(second.results[0]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'ADBA CARE INC', match: { mode: 'strict' } }],
+    });
+    expect(second.results[1]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'AKANE HEALTH LLC', match: { mode: 'strict' } }],
+    });
+    expect(second.results[2]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'WOUND HEALING ASSOCIATES OF TA', match: { mode: 'strict' } }],
+    });
+    expect(second.results[3]).toMatchObject({
+      status: 'screened',
+      hits: [
+        {
+          name: 'UNMARKED PARENTHESES (CLINIC)',
+          match: { mode: 'fuzzy', fields_matched: ['name_tokens'] },
+        },
+      ],
+    });
+    expect(second.results[4]).toMatchObject({ status: 'screened', total: 0, hits: [] });
+    expect(second.results[5]).toMatchObject({
+      status: 'screened',
+      total: 2,
+      hits: [
+        { name: 'STRAUSS HEALTH LLC', match: { mode: 'strict', corroboration: { npi: 'match' } } },
+        { name: "O'BRIEN CARE INC", match: { mode: 'strict' } },
+      ],
+      notice: expect.stringContaining('OBRIEN CARE, STRAUSS HEALTH'),
+    });
+    expect(second.results[5]).not.toHaveProperty('npi_listings');
+    expect(second.results[6]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'NORTHBAY SYNTHETIC CARE INC', match: { mode: 'strict' } }],
+      reinstated: [{ name: 'NORTHBAY SYNTHETIC CARE INC' }],
+      notice: expect.stringContaining(
+        'Matched under split business name: NORTHBAY SYNTHETIC CARE LIMITE.',
+      ),
+    });
+    expect(second.results[7]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'NORTHBAY SYNTHETIC CARE INC', match: { mode: 'strict' } }],
+      reinstated: [{ name: 'NORTHBAY SYNTHETIC CARE INC' }],
+      notice: expect.stringContaining(
+        'Matched under split business name: NORTHBAY SYNTHETIC CARE LIMITE.',
+      ),
+    });
+    if (second.results[7]?.status === 'screened') {
+      expect(second.results[7].notice).not.toContain(
+        'NORTHBAY SYNTHETIC CARE LIMITE, NORTHBAY SYNTHETIC CARE LIMITE',
+      );
+    }
+  });
+
+  it('skips compound surname particles and single-letter tokens while preserving exact, joined, non-particle, and LE matches (#46)', async () => {
+    const rows = [
+      { LASTNAME: 'VAN ZZYZX', FIRSTNAME: 'ROBERT' },
+      { LASTNAME: 'VAN QUXWHITFELD', FIRSTNAME: 'ROBERT' },
+      { LASTNAME: 'DE LA ZZYZX', FIRSTNAME: 'MARIA' },
+      { LASTNAME: 'ST ZZYZX', FIRSTNAME: 'CLAIRE' },
+      { LASTNAME: 'EL ZZYZX', FIRSTNAME: 'OMAR' },
+      { LASTNAME: 'AL HADDAD', FIRSTNAME: 'NADA' },
+      { LASTNAME: 'VAN DYKE', FIRSTNAME: 'CARL' },
+      { LASTNAME: 'VAN DYKE', FIRSTNAME: 'PAUL' },
+      { LASTNAME: 'VAN', FIRSTNAME: 'PAUL' },
+      { LASTNAME: 'DEL ROSARIO', FIRSTNAME: 'LUIS' },
+      { LASTNAME: 'DE LA CRUZ', FIRSTNAME: 'ANA' },
+      { LASTNAME: 'VANDER HORST', FIRSTNAME: 'ERIK' },
+      { LASTNAME: 'VANDEN ZZYZX', FIRSTNAME: 'ERIK' },
+      { LASTNAME: 'O QUXWHITFELD', FIRSTNAME: 'SEAN' },
+      { LASTNAME: "O'BRIEN", FIRSTNAME: 'SEAN' },
+      { LASTNAME: 'O CONNOR', FIRSTNAME: 'SEAN' },
+      { LASTNAME: 'LE GATE', FIRSTNAME: 'LINH' },
+      { LASTNAME: 'LE TRAN', FIRSTNAME: 'LINH' },
+    ];
+    await publish(rows);
+    const { results } = await screen([
+      { kind: 'individual', first_name: 'Robert', last_name: 'Van Brimble' },
+      { kind: 'individual', first_name: 'Maria', last_name: 'De La Brimble' },
+      { kind: 'individual', first_name: 'Claire', last_name: 'St Brimble' },
+      { kind: 'individual', first_name: 'Omar', last_name: 'El Brimble' },
+      { kind: 'individual', first_name: 'Nada', last_name: 'Ali' },
+      { kind: 'individual', first_name: 'Carl', last_name: 'Vann' },
+      { kind: 'individual', first_name: 'Luis', last_name: 'Dell' },
+      { kind: 'individual', first_name: 'Erik', last_name: 'Vander Brimble' },
+      { kind: 'individual', first_name: 'Erik', last_name: 'Vanden Brimble' },
+      { kind: 'individual', first_name: 'Sean', last_name: 'O Brimble' },
+      { kind: 'individual', first_name: 'Sean', last_name: 'O`Brien' },
+      { kind: 'individual', first_name: 'Paul', last_name: 'Van' },
+      { kind: 'individual', first_name: 'Paul', last_name: 'Vandyke' },
+      { kind: 'individual', first_name: 'Ana', last_name: 'Delacruz' },
+      { kind: 'individual', first_name: 'Ana', last_name: 'Cruz' },
+      { kind: 'individual', first_name: 'Paul', last_name: 'Dyke' },
+      { kind: 'individual', first_name: 'Erik', last_name: 'Vanderhorst' },
+      { kind: 'individual', first_name: 'Linh', last_name: 'Le' },
+      { kind: 'individual', first_name: 'Linh', last_name: 'Le-Nguyen' },
+    ]);
+
+    for (const idx of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]) {
+      expect(results[idx], `expected total 0 at index ${idx}`).toMatchObject({
+        status: 'screened',
+        total: 0,
+        hits: [],
+      });
+    }
+    expect(results[10]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: "SEAN O'BRIEN", match: { mode: 'strict' } }],
+    });
+    expect(results[11]).toMatchObject({
+      status: 'screened',
+      total: 2,
+      hits: [
+        { name: 'PAUL VAN', match: { mode: 'strict' } },
+        {
+          name: 'PAUL VAN DYKE',
+          match: { mode: 'fuzzy', fields_matched: ['surname_part', 'first_name'] },
+        },
+      ],
+    });
+    expect(results[12]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'PAUL VAN DYKE', match: { mode: 'fuzzy' } }],
+    });
+    expect(results[13]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'ANA DE LA CRUZ', match: { mode: 'fuzzy' } }],
+    });
+    expect(results[14]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [
+        {
+          name: 'ANA DE LA CRUZ',
+          match: { mode: 'fuzzy', fields_matched: ['surname_part', 'first_name'] },
+        },
+      ],
+    });
+    expect(results[15]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [
+        {
+          name: 'PAUL VAN DYKE',
+          match: { mode: 'fuzzy', fields_matched: ['surname_part', 'first_name'] },
+        },
+      ],
+    });
+    expect(results[16]).toMatchObject({
+      status: 'screened',
+      total: 1,
+      hits: [{ name: 'ERIK VANDER HORST', match: { mode: 'fuzzy' } }],
+    });
+    expect(results[17]).toMatchObject({
+      status: 'screened',
+      total: 2,
+    });
+    expect(results[18]).toMatchObject({
+      status: 'screened',
+      total: 2,
+    });
+  });
+
+  it('reports off-page NPI candidate offsets across standard, entity, split-side, and prefix pages (#43)', async () => {
+    const sharedNpi = '1234567893';
+    const otherNpi = '1245319599';
+    const entityNpi = '1000000004';
+    const fuzzySmiths = Array.from({ length: 12 }, (_, idx) => ({
+      LASTNAME: 'SMITH',
+      FIRSTNAME: 'PATRICIA',
+      MIDNAME: 'ANN',
+      EXCLDATE: `202401${String(25 - idx).padStart(2, '0')}`,
+      ADDRESS: `Smith row ${idx}`,
+      ...(idx === 10 && { NPI: sharedNpi }),
+    }));
+    const strictSmith = {
+      LASTNAME: 'SMITH',
+      FIRSTNAME: 'ANN',
+      EXCLDATE: '20260101',
+      NPI: otherNpi,
+    };
+    const otherNameSameNpi = {
+      LASTNAME: 'QUXLEY',
+      FIRSTNAME: 'ZED',
+      EXCLDATE: '20250101',
+      NPI: sharedNpi,
+    };
+    const fuzzyEntities = Array.from({ length: 12 }, (_, idx) => ({
+      BUSNAME: `ALPHA CARE CENTER ${String.fromCharCode(65 + idx)}`,
+      EXCLDATE: `202402${String(25 - idx).padStart(2, '0')}`,
+      ...(idx === 11 && { NPI: entityNpi }),
+    }));
+    await publish([strictSmith, ...fuzzySmiths, otherNameSameNpi, ...fuzzyEntities]);
+
+    const { results } = await screen([
+      { kind: 'individual', first_name: 'Ann', last_name: 'Smith', npi: sharedNpi, offset: 0 },
+      { kind: 'individual', first_name: 'Ann', last_name: 'Smith', npi: sharedNpi, offset: 10 },
+      { kind: 'individual', first_name: 'Ann', last_name: 'Smith', npi: sharedNpi, offset: 20 },
+      { kind: 'individual', first_name: 'Ann', last_name: 'Smith', npi: otherNpi, offset: 10 },
+      {
+        kind: 'entity',
+        name: 'Other Org dba Alpha Care Center',
+        npi: entityNpi,
+        offset: 0,
+      },
+      {
+        kind: 'entity',
+        name: 'Other Org dba Alpha Care Center',
+        npi: entityNpi,
+        offset: 10,
+      },
+    ]);
+
+    expect(results[0]).toMatchObject({
+      status: 'screened',
+      total: 13,
+      npi_listings: { exclusions: [{ name: 'ZED QUXLEY' }] },
+      notice: expect.stringContaining(
+        'The supplied NPI is on file for LEIE rows under another name. Review npi_listings. The supplied NPI matches a name candidate at offset 10. Active-list candidates matched',
+      ),
+    });
+    expect(results[1]).toMatchObject({
+      status: 'screened',
+      total: 13,
+      hits: [
+        expect.objectContaining({
+          match: expect.objectContaining({
+            corroboration: expect.objectContaining({ npi: 'match' }),
+          }),
+        }),
+        expect.anything(),
+      ],
+    });
+    if (results[1]?.status === 'screened') {
+      expect(results[1].notice).not.toContain('matches a name candidate at offset');
+    }
+    expect(results[2]).toMatchObject({
+      status: 'screened',
+      total: 13,
+      hits: [],
+      notice: expect.stringContaining('The supplied NPI matches a name candidate at offset 10.'),
+    });
+    expect(results[3]).toMatchObject({
+      status: 'screened',
+      notice: expect.stringContaining('The supplied NPI matches a name candidate at offset 0.'),
+    });
+    expect(results[4]).toMatchObject({
+      status: 'screened',
+      total: 12,
+      notice: expect.stringContaining('The supplied NPI matches a name candidate at offset 10.'),
+    });
+    expect(results[4]).not.toHaveProperty('npi_listings');
+    if (results[5]?.status === 'screened') {
+      expect(results[5].notice).not.toContain('matches a name candidate at offset');
+    }
+
+    // Multiple off-page offsets + prefix mode in full-detail mode
+    config.redactPii = false;
+    await closeServingMirror();
+    await publish([
+      { LASTNAME: 'PREFIXA', FIRSTNAME: 'JANE', EXCLDATE: '20260120', NPI: sharedNpi },
+      ...Array.from({ length: 10 }, (_, idx) => ({
+        LASTNAME: `PREFIXB${idx}`,
+        FIRSTNAME: 'JANE',
+        EXCLDATE: `202601${String(19 - idx).padStart(2, '0')}`,
+      })),
+      { LASTNAME: 'PREFIXC', FIRSTNAME: 'JANE', EXCLDATE: '20251201', NPI: sharedNpi },
+      { LASTNAME: 'PREFIXD', FIRSTNAME: 'JANE', EXCLDATE: '20251101', NPI: sharedNpi },
+    ]);
+    const prefixRes = await screen([
+      {
+        kind: 'individual',
+        last_name: 'PREFIX',
+        match_mode: 'prefix',
+        npi: sharedNpi,
+        offset: 0,
+      },
+      {
+        kind: 'individual',
+        last_name: 'PREFIX',
+        match_mode: 'prefix',
+        npi: sharedNpi,
+        offset: 20,
+      },
+    ]);
+    // At offset 0, PREFIXA is on-page while PREFIXC and PREFIXD are both on offset 10 -> singular offset 10
+    expect(prefixRes.results[0]).toMatchObject({
+      status: 'screened',
+      notice: expect.stringContaining('The supplied NPI matches a name candidate at offset 10.'),
+    });
+    // At offset 20 (past end), PREFIXA is at 0 and PREFIXC/D are at 10 -> plural offsets 0, 10
+    expect(prefixRes.results[1]).toMatchObject({
+      status: 'screened',
+      hits: [],
+      notice: expect.stringContaining('The supplied NPI matches name candidates at offsets 0, 10.'),
+    });
+  });
+
+  it('reports single-month reinstatement_coverage on both screening tools (#48)', async () => {
+    const upstream = fakeLeie();
+    const baseFetch = upstream.fetch.getMockImplementation();
+    if (!baseFetch) throw new Error('Expected mock fetch implementation.');
+    upstream.fetch.mockImplementation(async (input, options) => {
+      if (input === 'https://oig.hhs.gov/exclusions/leie-database-supplement-downloads/') {
+        return new Response(`<h3>12-06-2026</h3><p>Last Update</p>
+          <a href="https://oig.hhs.gov/exclusions/downloadables/UPDATED.csv">11-2026 Updated LEIE Database</a>
+          <li>11-2026 Reinstatements <a href="https://oig.hhs.gov/exclusions/downloadables/2026/2611rein.csv">CSV</a></li>`);
+      }
+      return baseFetch(input, options);
+    });
+    await refreshMirror(config, 'init', new AbortController().signal);
+    expect(
+      screenNameTool.output.parse(
+        success(await runToolContract(screenNameTool, { parties: [party] })),
+      ),
+    ).toMatchObject({ reinstatement_coverage: { from: '2026-11', through: '2026-11' } });
+    expect(
+      screenIdentifierTool.output.parse(
+        success(await runToolContract(screenIdentifierTool, { identifiers: [identifier] })),
+      ),
+    ).toMatchObject({ reinstatement_coverage: { from: '2026-11', through: '2026-11' } });
+  });
 });
 
 it.each([true, false])(
@@ -2727,17 +3270,65 @@ describe('published LEIE', () => {
     const privateField = 'syntheticPrivateFieldMarker';
     const privateValue = 'syntheticPrivateValueMarker';
     const unknownParty = { ...party, [privateField]: privateValue };
+    const unknownEntityParty = {
+      kind: 'entity' as const,
+      name: 'Synthetic Square Inc',
+      [privateField]: privateValue,
+    };
     const unknownIdentifier = { ...identifier, [privateField]: privateValue };
     const unknownFilter = { [privateField]: privateValue, limit: 1 };
-    for (const result of [
-      await runToolContract(screenNameTool, { parties: [...parties, unknownParty] }),
-      await runToolContract(screenIdentifierTool, { identifiers: [unknownIdentifier] }),
-      await runToolContract(searchExclusionsTool, unknownFilter),
-    ]) {
+    const cases = [
+      {
+        result: await runToolContract(screenNameTool, { parties: [...parties, unknownParty] }),
+        expected:
+          'Supply only these fields: kind, last_name, first_name, middle_name, birth_year, state, npi, match_mode, index, offset.',
+      },
+      {
+        result: await runToolContract(screenNameTool, { parties: [unknownEntityParty] }),
+        expected: 'Supply only these fields: kind, name, state, npi, match_mode, index, offset.',
+      },
+      {
+        result: await runToolContract(screenIdentifierTool, {
+          identifiers: [identifier],
+          [privateField]: privateValue,
+        }),
+        expected: 'Supply only this field: identifiers.',
+      },
+      {
+        result: await runToolContract(screenIdentifierTool, { identifiers: [unknownIdentifier] }),
+        expected: 'Supply only these fields: type, value, index.',
+      },
+      {
+        result: await runToolContract(searchExclusionsTool, unknownFilter),
+        expected:
+          'Supply only these fields: state, kind, limit, offset, snapshot_id, group_by, category, exclusion_type, excluded_from, excluded_through, added_in.',
+      },
+    ];
+    for (const { result, expected } of cases) {
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toMatchObject({ error: { code: -32602 } });
+      expect(JSON.stringify(result)).toContain(expected);
       expect(JSON.stringify(result)).not.toContain(privateField);
       expect(JSON.stringify(result)).not.toContain(privateValue);
+    }
+
+    // #48: reinstatement_coverage present on screening tools, absent on discovery & reference tools
+    expect(
+      screenNameTool.output.parse(
+        success(await runToolContract(screenNameTool, { parties: [party] })),
+      ),
+    ).toMatchObject({ reinstatement_coverage: { from: '2026-10', through: '2026-11' } });
+    expect(
+      screenIdentifierTool.output.parse(
+        success(await runToolContract(screenIdentifierTool, { identifiers: [identifier] })),
+      ),
+    ).toMatchObject({ reinstatement_coverage: { from: '2026-10', through: '2026-11' } });
+    for (const nonScreening of [
+      success(await runToolContract(searchExclusionsTool, {})),
+      success(await runToolContract(searchReinstatementsTool, {})),
+      success(await runToolContract(listReferenceTool, { topic: 'mirror_status' })),
+    ]) {
+      expect(nonScreening).not.toHaveProperty('reinstatement_coverage');
     }
   });
 

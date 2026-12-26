@@ -105,7 +105,12 @@ it.each([
         },
       },
     });
-    expect(await receive(3)).toMatchObject({ result: { isError: true } });
+    const unknownPartyReply = await receive(3);
+    expect(unknownPartyReply).toMatchObject({ result: { isError: true } });
+    expect(JSON.stringify(unknownPartyReply)).toContain(
+      'Supply only these fields: kind, last_name, first_name, middle_name, birth_year, state, npi, match_mode, index, offset.',
+    );
+    expect(JSON.stringify(unknownPartyReply)).toContain('Supply only this field: parties.');
     send({
       id: 4,
       method: 'tools/call',
@@ -136,9 +141,13 @@ it.each([
         arguments: { topic: 'screening_guidance', [extraRootKey]: invalidValue },
       },
     });
-    expect(await receive(6)).toMatchObject({
+    const unknownRefReply = await receive(6);
+    expect(unknownRefReply).toMatchObject({
       result: { isError: true, structuredContent: { error: { code: -32602 } } },
     });
+    expect(JSON.stringify(unknownRefReply)).toContain(
+      'Supply only these fields: topic, category_prefix, category_query, dataset.',
+    );
     send({
       id: 7,
       method: 'tools/call',

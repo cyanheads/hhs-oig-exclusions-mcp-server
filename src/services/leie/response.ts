@@ -9,6 +9,7 @@ import type {
   ReinstatementRow,
   SnapshotMetadata,
   SnapshotReader,
+  SupplementMonth,
 } from '../mirror/mirror-types.js';
 import {
   downloadsUrl,
@@ -66,6 +67,16 @@ export function snapshotResponse(
     pii_redacted: piiRedacted,
     ...(freshnessNotice && { freshness_notice: freshnessNotice }),
   };
+}
+
+/** First and last retained supplement months searched for reinstatements. */
+export function reinstatementCoverage(supplements: readonly Pick<SupplementMonth, 'month'>[]) {
+  const first = supplements[0];
+  const last = supplements.at(-1);
+  if (!first || !last) {
+    throw new Error('The committed LEIE snapshot has no reinstatement supplement coverage.');
+  }
+  return { from: first.month, through: last.month };
 }
 
 function rowIdentity(row: ActiveRow) {
@@ -161,6 +172,7 @@ type ProjectedReinstatement = ReturnType<typeof projectReinstatement>;
 export interface ScreeningNoticeOptions {
   activeTotal?: number | undefined;
   identifierType?: 'npi' | 'upin' | undefined;
+  npiCandidateOffsets?: readonly number[] | undefined;
   npiListings?:
     | {
         exclusions: readonly ProjectedActive[];
@@ -185,6 +197,15 @@ export function screeningNotice(
   if (hasNpiListings) {
     messages.push(
       'The supplied NPI is on file for LEIE rows under another name. Review npi_listings.',
+    );
+  }
+
+  const npiCandidateOffsets = options.npiCandidateOffsets ?? [];
+  if (npiCandidateOffsets.length === 1) {
+    messages.push(`The supplied NPI matches a name candidate at offset ${npiCandidateOffsets[0]}.`);
+  } else if (npiCandidateOffsets.length > 1) {
+    messages.push(
+      `The supplied NPI matches name candidates at offsets ${npiCandidateOffsets.join(', ')}.`,
     );
   }
 

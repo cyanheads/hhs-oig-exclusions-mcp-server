@@ -13,12 +13,14 @@ import {
   entityVariantKey,
   joinedInitials,
   normalizeName,
+  splitEntityAliases,
   splitGivenName,
 } from './normalize-name.js';
 import {
   calendarDate,
   projectActive,
   projectReinstatements,
+  reinstatementCoverage,
   screeningNotice,
   snapshotResponse,
 } from './response.js';
@@ -61,6 +63,35 @@ type Corroboration = 'match' | 'mismatch' | 'not_on_file' | 'not_supplied';
 const batchSize = 25;
 const modeLimit = 10;
 const threshold = 0.88;
+const surnameParticles = new Set([
+  'DE',
+  'DEL',
+  'DELA',
+  'DELLA',
+  'DELOS',
+  'LA',
+  'LAS',
+  'LOS',
+  'DA',
+  'DI',
+  'DOS',
+  'DU',
+  'VAN',
+  'VON',
+  'DER',
+  'DEN',
+  'TER',
+  'VANDER',
+  'VANDEN',
+  'ST',
+  'SAINT',
+  'SAN',
+  'SANTA',
+  'EL',
+  'AL',
+  'MC',
+  'MAC',
+]);
 const refusalNotices = {
   pii_redacted:
     'Supply the whole first and last names, or use oig_screen_identifier with an NPI, UPIN, or held exclusion ID.',
@@ -186,6 +217,10 @@ function agreeingInitial(query: string, source: string): boolean {
   return query[0] === source[0] && (isInitial(query) || isInitial(source));
 }
 
+function isNonDistinctiveSurnamePart(part: string): boolean {
+  return part.length <= 1 || surnameParticles.has(part);
+}
+
 function surnameEvidence(query: string, queryVariants: readonly string[], source: string) {
   const whole = fieldScore(query, source);
   const compoundSource = source.includes(' ');
@@ -202,6 +237,13 @@ function surnameEvidence(query: string, queryVariants: readonly string[], source
   for (const sourcePart of sourceVariants) {
     for (const queryPart of queryVariants) {
       if (sourcePart === source && queryPart === query) continue;
+      if (
+        (sourcePart !== source &&
+          isNonDistinctiveSurnamePart(sourcePart) &&
+          query !== sourcePart) ||
+        (queryPart !== query && isNonDistinctiveSurnamePart(queryPart) && source !== queryPart)
+      )
+        continue;
       best = Math.max(best, fieldScore(queryPart, sourcePart));
     }
   }
@@ -356,10 +398,16 @@ function entityReinstatements(index: Index, name: string, keys: EntityKeys): Nam
   return [...rows];
 }
 
+function compareEntityRoute(left: Candidate, right: Candidate): number {
+  const leftExactStrict = left.mode === 'strict' && left.fields[0] !== 'name_truncated';
+  const rightExactStrict = right.mode === 'strict' && right.fields[0] !== 'name_truncated';
+  return Number(rightExactStrict) - Number(leftExactStrict) || compareActive(left, right);
+}
+
 function entityCandidates(index: Index, query: string, keys: EntityKeys): Candidate[] {
   const equivalent = new Set(index.entityVariants.get(keys.whole));
   const cutShort = new Set(fullWidthRows(index, keys.prefix, keys.prefixVariants));
-  const candidates: Candidate[] = [];
+  const best = new Map<number, Candidate>();
   const queryTokens = query.split(' ');
   for (const [name, rows] of index.entities) {
     const exact = query === name;
@@ -376,10 +424,85 @@ function entityCandidates(index: Index, query: string, keys: EntityKeys): Candid
       const fields = [
         truncated ? 'name_truncated' : !strictName && contains ? 'name_tokens' : 'name',
       ];
-      candidates.push({ row, mode, similarity: { name: score }, fields });
+      const candidate: Candidate = { row, mode, similarity: { name: score }, fields };
+      const existing = best.get(row.row_id);
+      if (!existing || compareEntityRoute(candidate, existing) < 0) {
+        best.set(row.row_id, candidate);
+      }
     }
   }
-  return candidates;
+  return [...best.values()];
+}
+
+function screenEntity(
+  names: ReturnType<typeof nameIndex>,
+  rawName: string,
+  wholeName: string,
+): { candidates: Candidate[]; reinstatementRows: NameRow[]; matchedSides: string[] } {
+  const wholeKeys = entityKeys(rawName);
+  const wholeCandidates = entityCandidates(names.active, wholeName, wholeKeys);
+  const wholeReinstatements = entityReinstatements(names.reinstatements, wholeName, wholeKeys);
+
+  const rawSides = splitEntityAliases(rawName);
+  const sides: { name: string; keys: EntityKeys }[] = [];
+  if (rawSides.length > 0) {
+    const sideKey = (name: string, keys: EntityKeys) => `${name}\0${keys.whole}\0${keys.prefix}`;
+    const seenSides = new Set<string>([sideKey(wholeName, wholeKeys)]);
+    for (const rawSide of rawSides) {
+      const sideName = normalizeName(rawSide, 'entity');
+      if (!sideName) continue;
+      const keys = entityKeys(rawSide);
+      const key = sideKey(sideName, keys);
+      if (seenSides.has(key)) continue;
+      seenSides.add(key);
+      sides.push({ name: sideName, keys });
+    }
+  }
+  if (sides.length === 0) {
+    return {
+      candidates: wholeCandidates,
+      reinstatementRows: wholeReinstatements,
+      matchedSides: [],
+    };
+  }
+
+  const activeByRowId = new Map<number, { candidate: Candidate; matchedSide?: string }>(
+    wholeCandidates.map((candidate) => [candidate.row.row_id, { candidate }]),
+  );
+  const reinByRowId = new Map<number, { row: NameRow; matchedSide?: string }>(
+    wholeReinstatements.map((row) => [row.row_id, { row }]),
+  );
+
+  for (const { name, keys } of sides) {
+    for (const candidate of entityCandidates(names.active, name, keys)) {
+      const existing = activeByRowId.get(candidate.row.row_id);
+      if (!existing || compareEntityRoute(candidate, existing.candidate) < 0) {
+        activeByRowId.set(candidate.row.row_id, { candidate, matchedSide: name });
+      }
+    }
+    for (const row of entityReinstatements(names.reinstatements, name, keys)) {
+      if (!reinByRowId.has(row.row_id)) {
+        reinByRowId.set(row.row_id, { row, matchedSide: name });
+      }
+    }
+  }
+
+  const winningSides = new Set<string>();
+  for (const entry of activeByRowId.values()) {
+    if (entry.matchedSide) winningSides.add(entry.matchedSide);
+  }
+  for (const entry of reinByRowId.values()) {
+    if (entry.matchedSide) winningSides.add(entry.matchedSide);
+  }
+  const matchedSides = [...new Set(sides.map((side) => side.name))].filter((name) =>
+    winningSides.has(name),
+  );
+
+  return {
+    candidates: [...activeByRowId.values()].map(({ candidate }) => candidate),
+    reinstatementRows: [...reinByRowId.values()].map(({ row }) => row),
+    matchedSides,
+  };
 }
 
 function similarityRank(candidate: Candidate): number {
@@ -440,16 +563,19 @@ function evidence(candidate: Candidate, query: NameParty, row: ActiveRow) {
   };
 }
 
-function unmatchedNpiListings(
+function resolveNpiEvidence(
   snapshot: SnapshotReader,
   npi: string,
   candidates: readonly Candidate[],
+  selected: readonly Candidate[],
   reinstatementRows: readonly NameRow[],
   piiRedacted: boolean,
   today: string,
 ) {
   const npiRows = snapshot.byIdentifier('npi', npi);
-  if (npiRows.active.length === 0 && npiRows.reinstatements.length === 0) return;
+  if (npiRows.active.length === 0 && npiRows.reinstatements.length === 0) {
+    return { npiListings: undefined, npiCandidateOffsets: [] };
+  }
   const matchedActiveRowIds = new Set(candidates.map(({ row }) => row.row_id));
   const matchedReinstatementRowIds = new Set(reinstatementRows.map(({ row_id }) => row_id));
   const exclusions = npiRows.active
@@ -459,7 +585,31 @@ function unmatchedNpiListings(
     (row) => !matchedReinstatementRowIds.has(row.row_id),
   );
   const reinstated = projectReinstatements(snapshot, unmatchedReinstatements, piiRedacted);
-  return exclusions.length > 0 || reinstated.length > 0 ? { exclusions, reinstated } : undefined;
+  const npiListings =
+    exclusions.length > 0 || reinstated.length > 0 ? { exclusions, reinstated } : undefined;
+
+  const npiActiveRowIds = new Set(npiRows.active.map((row) => row.row_id));
+  const selectedRowIds = new Set(selected.map(({ row }) => row.row_id));
+  const offPageOffsets = new Set<number>();
+  let nonStrictIndex = 0;
+  for (const candidate of candidates) {
+    const pageOffset =
+      candidate.mode === 'strict' ? 0 : Math.floor(nonStrictIndex++ / modeLimit) * modeLimit;
+    if (npiActiveRowIds.has(candidate.row.row_id) && !selectedRowIds.has(candidate.row.row_id)) {
+      offPageOffsets.add(pageOffset);
+    }
+  }
+  return {
+    npiListings,
+    npiCandidateOffsets: [...offPageOffsets].sort((a, b) => a - b),
+  };
+}
+
+function splitSideNotice(matchedSides: readonly string[]): string {
+  if (matchedSides.length === 0) return '';
+  return matchedSides.length === 1
+    ? ` Matched under split business name: ${matchedSides[0]}.`
+    : ` Matched under split business names: ${matchedSides.join(', ')}.`;
 }
 
 function shortNameNotice(query: NameParty): string {
@@ -499,10 +649,16 @@ export function screenName(
     const prefix = query.match_mode === 'prefix';
     let candidates: Candidate[];
     let reinstatementRows: readonly NameRow[];
+    let matchedSides: string[] = [];
     if (query.kind === 'entity') {
-      const keys = entityKeys(party.kind === 'entity' ? (party.name ?? '') : '');
-      candidates = entityCandidates(names.active, query.name ?? '', keys);
-      reinstatementRows = entityReinstatements(names.reinstatements, query.name ?? '', keys);
+      const entityMatch = screenEntity(
+        names,
+        party.kind === 'entity' ? (party.name ?? '') : '',
+        query.name ?? '',
+      );
+      candidates = entityMatch.candidates;
+      reinstatementRows = entityMatch.reinstatementRows;
+      matchedSides = entityMatch.matchedSides;
     } else {
       candidates = individualCandidates(
         names.active,
@@ -544,11 +700,20 @@ export function screenName(
       piiRedacted,
       (row) => ({ corroboration: corroboration(query, row) }),
     );
-    const npiListings = query.npi
-      ? unmatchedNpiListings(snapshot, query.npi, candidates, reinstatementRows, piiRedacted, today)
-      : undefined;
+    const { npiListings, npiCandidateOffsets } = query.npi
+      ? resolveNpiEvidence(
+          snapshot,
+          query.npi,
+          candidates,
+          selected,
+          reinstatementRows,
+          piiRedacted,
+          today,
+        )
+      : { npiListings: undefined, npiCandidateOffsets: [] };
     const notice = screeningNotice(snapshot.metadata.list_as_of, hits, reinstated, {
       activeTotal: candidates.length,
+      ...(npiCandidateOffsets.length > 0 && { npiCandidateOffsets }),
       ...(npiListings && { npiListings }),
     });
     const continuation =
@@ -568,11 +733,12 @@ export function screenName(
       next_offset: nextOffset,
       reinstated,
       ...(npiListings && { npi_listings: npiListings }),
-      notice: notice + continuation + shortNameNotice(query),
+      notice: notice + continuation + splitSideNotice(matchedSides) + shortNameNotice(query),
     };
   });
   return {
     ...snapshotResponse(snapshot, piiRedacted, now),
+    reinstatement_coverage: reinstatementCoverage(snapshot.supplements),
     results,
     deferred: input.parties
       .slice(batchSize)

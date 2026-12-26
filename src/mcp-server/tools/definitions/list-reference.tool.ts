@@ -36,30 +36,27 @@ export const listReferenceTool = tool('oig_list_reference', {
   description:
     'Read LEIE exclusion codes, provider categories, reinstatement and waiver guidance, screening instructions, or local mirror status. Check mirror_status for readiness and publication dates.',
   annotations: localRead,
-  input: privateInput(
-    {
-      topic,
-      category_prefix: z
-        .string()
-        .optional()
-        .describe(
-          'For categories, match the beginning of a label regardless of case. Blank values are ignored and other topics ignore this filter.',
-        ),
-      category_query: z
-        .string()
-        .optional()
-        .describe(
-          'For categories, match this literal text anywhere in the label regardless of case. Both category filters must match when supplied. Blank values are ignored and other topics ignore this filter.',
-        ),
-      dataset: z
-        .enum(['active', 'reinstatements'])
-        .optional()
-        .describe(
-          'For categories and exclusion_types, select the active list (default) or retained reinstatement supplements. Other topics ignore this selector.',
-        ),
-    },
-    'Supply a supported reference topic and only documented filters.',
-  ),
+  input: privateInput({
+    topic,
+    category_prefix: z
+      .string()
+      .optional()
+      .describe(
+        'For categories, match the beginning of a label regardless of case. Blank values are ignored and other topics ignore this filter.',
+      ),
+    category_query: z
+      .string()
+      .optional()
+      .describe(
+        'For categories, match this literal text anywhere in the label regardless of case. Both category filters must match when supplied. Blank values are ignored and other topics ignore this filter.',
+      ),
+    dataset: z
+      .enum(['active', 'reinstatements'])
+      .optional()
+      .describe(
+        'For categories and exclusion_types, select the active list (default) or retained reinstatement supplements. Other topics ignore this selector.',
+      ),
+  }),
   output: z.object({
     ...editionFields,
     list_as_of: editionFields.list_as_of

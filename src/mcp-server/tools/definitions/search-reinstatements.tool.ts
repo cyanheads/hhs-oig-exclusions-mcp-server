@@ -21,36 +21,33 @@ export const searchReinstatementsTool = tool('oig_search_reinstatements', {
   description:
     'Browse retained OIG reinstatements using combined filters or group counts by supplement month and authority. Redacted row pages show entities and still count matching individuals. Verify identity and current eligibility with OIG.',
   annotations: localRead,
-  input: privateInput(
-    {
-      ...discoveryInput,
-      group_by: z
-        .array(z.enum(['supplement_month', 'exclusion_type']))
-        .min(1, 'Supply at least one group_by key.')
-        .optional()
-        .describe(
-          'Count by supplement month, authority code, or both. Groups sort by the requested keys in order.',
-        ),
-      supplement_month: optionalMonth.describe(
-        'Source month from mirror_status supplement_months, in YYYY-MM format. This can differ from the effective reinstatement month. Leave blank to omit.',
+  input: privateInput({
+    ...discoveryInput,
+    group_by: z
+      .array(z.enum(['supplement_month', 'exclusion_type']))
+      .min(1, 'Supply at least one group_by key.')
+      .optional()
+      .describe(
+        'Count by supplement month, authority code, or both. Groups sort by the requested keys in order.',
       ),
-      reinstated_from: optionalDate.describe('Inclusive first effective reinstatement date.'),
-      reinstated_through: optionalDate.describe('Inclusive last effective reinstatement date.'),
-      category: z
-        .string()
-        .optional()
-        .describe(
-          'General or specialty label from oig_list_reference with topic categories and dataset reinstatements, matched without regard to case. For labels longer than 20 characters, the first 20 characters with trailing spaces removed must equal a published label.',
-        ),
-      exclusion_type: z
-        .string()
-        .optional()
-        .describe(
-          'Published retained code or unambiguous statutory citation, case-insensitive (1128b4, § 1128(b)(4), or 42 U.S.C. 1320a-7(b)(4)). See oig_list_reference with topic exclusion_types and dataset reinstatements.',
-        ),
-    },
-    'Use the documented reinstatement filters and pagination fields.',
-  ),
+    supplement_month: optionalMonth.describe(
+      'Source month from mirror_status supplement_months, in YYYY-MM format. This can differ from the effective reinstatement month. Leave blank to omit.',
+    ),
+    reinstated_from: optionalDate.describe('Inclusive first effective reinstatement date.'),
+    reinstated_through: optionalDate.describe('Inclusive last effective reinstatement date.'),
+    category: z
+      .string()
+      .optional()
+      .describe(
+        'General or specialty label from oig_list_reference with topic categories and dataset reinstatements, matched without regard to case. For labels longer than 20 characters, the first 20 characters with trailing spaces removed must equal a published label.',
+      ),
+    exclusion_type: z
+      .string()
+      .optional()
+      .describe(
+        'Published retained code or unambiguous statutory citation, case-insensitive (1128b4, § 1128(b)(4), or 42 U.S.C. 1320a-7(b)(4)). See oig_list_reference with topic exclusion_types and dataset reinstatements.',
+      ),
+  }),
   output: z.object({
     ...editionFields,
     entities_total: z.number().int().describe('Matching entity rows before pagination.'),

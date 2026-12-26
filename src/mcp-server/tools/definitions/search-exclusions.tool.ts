@@ -23,36 +23,33 @@ export const searchExclusionsTool = tool('oig_search_exclusions', {
   description:
     'Browse active LEIE exclusions using combined filters or group counts by addition month and authority. Redacted row pages show entities and still count matching individuals. For identity checks, use oig_screen_name or oig_screen_identifier.',
   annotations: localRead,
-  input: privateInput(
-    {
-      ...discoveryInput,
-      group_by: z
-        .array(z.enum(['added_in', 'exclusion_type']))
-        .min(1, 'Supply at least one group_by key.')
-        .optional()
-        .describe(
-          'Count by addition month, authority code, or both. Groups sort by the requested keys in order. Groups by added_in count only active rows that still match a month’s file, leaving out rows since reinstated, removed, or corrected.',
-        ),
-      category: z
-        .string()
-        .optional()
-        .describe(
-          'General or specialty label from oig_list_reference with topic categories, matched without regard to case. For a label longer than 20 characters, the first 20 characters with trailing spaces removed must equal a published label.',
-        ),
-      exclusion_type: z
-        .string()
-        .optional()
-        .describe(
-          'Published active code or unambiguous statutory citation, case-insensitive (1128b4, § 1128(b)(4), or 42 U.S.C. 1320a-7(b)(4)). See oig_list_reference with topic exclusion_types.',
-        ),
-      excluded_from: optionalDate.describe('Inclusive first effective date.'),
-      excluded_through: optionalDate.describe('Inclusive last effective date.'),
-      added_in: optionalMonth.describe(
-        'OIG action month from mirror_status addition_months, in YYYY-MM format. Counts only active rows still matching that month’s file, omitting rows since reinstated, removed, or corrected; effective dates can fall in another month. Leave blank to omit.',
+  input: privateInput({
+    ...discoveryInput,
+    group_by: z
+      .array(z.enum(['added_in', 'exclusion_type']))
+      .min(1, 'Supply at least one group_by key.')
+      .optional()
+      .describe(
+        'Count by addition month, authority code, or both. Groups sort by the requested keys in order. Groups by added_in count only active rows that still match a month’s file, leaving out rows since reinstated, removed, or corrected.',
       ),
-    },
-    'Use the documented discovery filters and pagination fields.',
-  ),
+    category: z
+      .string()
+      .optional()
+      .describe(
+        'General or specialty label from oig_list_reference with topic categories, matched without regard to case. For a label longer than 20 characters, the first 20 characters with trailing spaces removed must equal a published label.',
+      ),
+    exclusion_type: z
+      .string()
+      .optional()
+      .describe(
+        'Published active code or unambiguous statutory citation, case-insensitive (1128b4, § 1128(b)(4), or 42 U.S.C. 1320a-7(b)(4)). See oig_list_reference with topic exclusion_types.',
+      ),
+    excluded_from: optionalDate.describe('Inclusive first effective date.'),
+    excluded_through: optionalDate.describe('Inclusive last effective date.'),
+    added_in: optionalMonth.describe(
+      'OIG action month from mirror_status addition_months, in YYYY-MM format. Counts only active rows still matching that month’s file, omitting rows since reinstated, removed, or corrected; effective dates can fall in another month. Leave blank to omit.',
+    ),
+  }),
   output: z.object({
     ...editionFields,
     entities_total: z.number().int().describe('Matching entities before pagination.'),

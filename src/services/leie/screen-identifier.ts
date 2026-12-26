@@ -9,6 +9,7 @@ import {
   calendarDate,
   projectActive,
   projectReinstatements,
+  reinstatementCoverage,
   screeningNotice,
   snapshotResponse,
 } from './response.js';
@@ -68,6 +69,7 @@ export function screenIdentifier(
 
   return {
     ...snapshotResponse(snapshot, piiRedacted, now),
+    reinstatement_coverage: reinstatementCoverage(snapshot.supplements),
     results,
     deferred: input.identifiers
       .slice(batchSize)

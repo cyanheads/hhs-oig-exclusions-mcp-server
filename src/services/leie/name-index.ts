@@ -15,6 +15,7 @@ import {
   fillsEntityField,
   longerQualifierTails,
   normalizeName,
+  splitEntityAliases,
 } from './normalize-name.js';
 
 type IndividualGroup = Map<string, Map<string, NameRow[]>>;
@@ -79,33 +80,61 @@ function buildIndex(rows: Iterable<NameRow>): NameIndex {
     else entityPrefixes.set(prefix, [entry]);
   }
 
+  function addEntityPrefixes(prefix: string, row: NameRow) {
+    const alternate = alternateEntityPrefix(prefix);
+    if (alternate) {
+      addPrefix(prefix, row, true);
+      addPrefix(alternate, row, true);
+    } else {
+      addPrefix(prefix, row, false);
+      for (const completion of completeEntityPrefixes(prefix)) {
+        addPrefix(completion, row, true);
+      }
+      // Only the full-width source may have cut AND short inside the token.
+      const conjunction = prefix.replace(/ AN?$/, ' &');
+      if (conjunction !== prefix) addPrefix(conjunction, row, true);
+    }
+    // Literal LIMITED may lead into PARTNERSHIP. An expansion from LTD may not.
+    for (const completion of expandedEntityPrefixes(prefix)) {
+      if (completion !== prefix) addPrefix(completion, row, true, longerQualifierTails(completion));
+    }
+  }
+
   for (const row of rows) {
     if (row.kind === 'entity') {
       const published = row.business_name ?? '';
       const name = normalizeName(published, 'entity');
+      const fullWidth = fillsEntityField(published);
+      const wholeVariant = name ? entityVariantKey(published) : '';
+      const wholePrefix = name && fullWidth ? entityNameTokens(published) : '';
       if (name) {
         addRow(entities, name, row);
-        addRow(entityVariants, entityVariantKey(published), row);
+        if (wholeVariant) addRow(entityVariants, wholeVariant, row);
+        if (wholePrefix) addEntityPrefixes(wholePrefix, row);
       }
-      if (name && fillsEntityField(published)) {
-        const prefix = entityNameTokens(published);
-        const alternate = alternateEntityPrefix(prefix);
-        if (alternate) {
-          addPrefix(prefix, row, true);
-          addPrefix(alternate, row, true);
-        } else {
-          addPrefix(prefix, row, false);
-          for (const completion of completeEntityPrefixes(prefix)) {
-            addPrefix(completion, row, true);
+      const rawSides = splitEntityAliases(published);
+      if (rawSides.length > 0) {
+        const seenNames = new Set(name ? [name] : []);
+        const seenVariants = new Set(wholeVariant ? [wholeVariant] : []);
+        for (const [sideIndex, side] of rawSides.entries()) {
+          const sideName = normalizeName(side, 'entity');
+          if (!sideName) continue;
+          if (!seenNames.has(sideName)) {
+            seenNames.add(sideName);
+            addRow(entities, sideName, row);
           }
-          // Only the full-width source may have cut AND short inside the token.
-          const conjunction = prefix.replace(/ AN?$/, ' &');
-          if (conjunction !== prefix) addPrefix(conjunction, row, true);
-        }
-        // Literal LIMITED may lead into PARTNERSHIP. An expansion from LTD may not.
-        for (const completion of expandedEntityPrefixes(prefix)) {
-          if (completion !== prefix)
-            addPrefix(completion, row, true, longerQualifierTails(completion));
+          const sideVariant = entityVariantKey(side);
+          if (sideVariant && !seenVariants.has(sideVariant)) {
+            seenVariants.add(sideVariant);
+            addRow(entityVariants, sideVariant, row);
+          }
+          // Only the rightmost side touches OIG's 30-character cutoff.
+          if (fullWidth && sideIndex === rawSides.length - 1) {
+            const sidePrefix = entityNameTokens(side);
+            if (sidePrefix && sidePrefix !== wholePrefix) {
+              addEntityPrefixes(sidePrefix, row);
+            }
+          }
         }
       }
       continue;

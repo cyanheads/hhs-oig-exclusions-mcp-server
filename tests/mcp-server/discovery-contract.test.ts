@@ -476,7 +476,10 @@ it('reports reinstatement validation and operational errors on both surfaces', a
     [{ reinstated_from: '2026-02-30' }, /YYYY-MM-DD/],
     [{ offset: -1 }, /offset/],
     [{ limit: 0 }, /limit/],
-    [{ ssn: 'SYNTHETIC-PRIVATE-MARKER' }, /documented reinstatement filters/],
+    [
+      { ssn: 'SYNTHETIC-PRIVATE-MARKER' },
+      /Supply only these fields: state, kind, limit, offset, snapshot_id, group_by, supplement_month, reinstated_from, reinstated_through, category, exclusion_type\./,
+    ],
   ] as const) {
     const result = await runToolContract(searchReinstatementsTool, input);
     failure(result, -32602, 'invalid_arguments', hint);

@@ -15,6 +15,15 @@ export const editionFields = {
     .describe('Coverage warning when a refresh failed or the next release is overdue.'),
 };
 
+export const reinstatementCoverage = z
+  .object({
+    from: z.string().describe('Earliest retained reinstatement supplement month (YYYY-MM).'),
+    through: z.string().describe('Latest retained reinstatement supplement month (YYYY-MM).'),
+  })
+  .describe(
+    'First and last supplement months searched for reinstatements. A reinstatement published before the first month is not in this mirror.',
+  );
+
 export const authority = z
   .object({
     code: z.string().describe('Exclusion code as published.'),
