@@ -2,6 +2,10 @@
 
 All notable changes to this project. Each entry links to its full per-version file in [changelog/](changelog/).
 
+## [0.3.4](changelog/0.3.x/0.3.4.md) — 2026-12-25
+
+Fix business alias splitting, Latin/apostrophe folding, surname particle matching, off-page NPI offsets, and unknown-field error hints; return reinstatement_coverage on both screening tools.
+
 ## [0.3.3](changelog/0.3.x/0.3.3.md) — 2026-12-25
 
 Fix individual name matching and ranking, surface unmatched NPI listings in oig_screen_name, and clarify NPI/UPIN and added_in scope notices.
